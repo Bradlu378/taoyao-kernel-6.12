@@ -325,7 +325,14 @@ static int default_key_map(struct dm_target *ti, struct bio *bio)
 	if (WARN_ON_ONCE(dun[0] > dkc->max_dun))
 		return DM_MAPIO_KILL;
 
-	bio_crypt_set_ctx(bio, &dkc->key, dun, GFP_NOIO);
+	if (bio->bi_opf & REQ_NOWAIT) {
+		if (!bio_crypt_set_ctx_nowait(bio, &dkc->key, dun)) {
+			bio_wouldblock_error(bio);
+			return DM_MAPIO_SUBMITTED;
+		}
+	} else {
+		bio_crypt_set_ctx(bio, &dkc->key, dun, GFP_NOIO);
+	}
 
 	return DM_MAPIO_REMAPPED;
 }
@@ -424,7 +431,8 @@ static int default_key_report_zones(struct dm_target *ti,
 static struct target_type default_key_target = {
 	.name			= "default-key",
 	.version		= {2, 1, 0},
-	.features		= DM_TARGET_PASSES_CRYPTO | DM_TARGET_ZONED_HM,
+	.features		= DM_TARGET_PASSES_CRYPTO | DM_TARGET_ZONED_HM |
+				  DM_TARGET_NOWAIT,
 	.report_zones		= default_key_report_zones,
 	.module			= THIS_MODULE,
 	.ctr			= default_key_ctr,

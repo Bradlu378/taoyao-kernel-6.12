@@ -885,6 +885,9 @@ static void verity_submit_prefetch(struct dm_verity *v, struct dm_verity_io *io,
 	unsigned int n_blocks = io->n_blocks;
 	struct dm_verity_prefetch_work *pw;
 
+	if (v->levels <= 1 || !READ_ONCE(dm_verity_prefetch_cluster))
+		return;
+
 	if (v->validated_blocks) {
 		while (n_blocks && test_bit(block, v->validated_blocks)) {
 			block++;
@@ -1778,6 +1781,11 @@ static int verity_ctr(struct dm_target *ti, unsigned int argc, char **argv)
 		v->io = NULL;
 		ti->error = "Cannot allocate dm io";
 		goto bad;
+	}
+
+	if (v->shash_tfm && !v->use_bh_wq) {
+		v->use_bh_wq = true;
+		static_branch_inc(&use_bh_wq_enabled);
 	}
 
 	v->bufio = dm_bufio_client_create(v->hash_dev->bdev,
