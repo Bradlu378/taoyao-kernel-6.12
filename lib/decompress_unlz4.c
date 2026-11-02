@@ -10,11 +10,13 @@
 #include "lz4/lz4_decompress.c"
 #else
 #include <linux/decompress/unlz4.h>
+#include <linux/decompress/generic.h>
 #endif
 #include <linux/types.h>
 #include <linux/lz4.h>
 #include <linux/decompress/mm.h>
 #include <linux/compiler.h>
+#include <linux/string.h>
 
 #include <linux/unaligned.h>
 
@@ -27,6 +29,17 @@
  */
 #define LZ4_DEFAULT_UNCOMPRESSED_CHUNK_SIZE (8 << 20)
 #define ARCHIVE_MAGICNUMBER 0x184C2102
+
+#ifndef PREBOOT
+static inline bool INIT unlz4_is_next_archive(const u8 *inp, long size)
+{
+	const char *name = NULL;
+
+	if (size >= 6 && !memcmp(inp, "07070", 5))
+		return true;
+	return decompress_method(inp, size, &name) != NULL || name != NULL;
+}
+#endif
 
 STATIC inline int INIT unlz4(u8 *input, long in_len,
 				long (*fill)(void *, unsigned long),
@@ -43,6 +56,8 @@ STATIC inline int INIT unlz4(u8 *input, long in_len,
 	long size = in_len;
 #ifdef PREBOOT
 	size_t out_len = get_unaligned_le32(input + in_len);
+#else
+	bool decoded_any = false;
 #endif
 	size_t dest_len;
 
@@ -133,13 +148,19 @@ STATIC inline int INIT unlz4(u8 *input, long in_len,
 			goto exit_3;
 		}
 
-		if (posp)
-			*posp += 4;
-
 		if (!fill) {
-			inp += 4;
-			size -= 4;
+			if (chunksize > (size_t)(size - 4) ||
+			    chunksize > LZ4_compressBound(uncomp_chunksize)) {
+#ifndef PREBOOT
+				if (decoded_any && unlz4_is_next_archive(inp, size))
+					goto exit_3;
+#endif
+				error("chunk length is longer than allocated");
+				goto exit_2;
+			}
 		} else {
+			if (posp)
+				*posp += 4;
 			if (chunksize > LZ4_compressBound(uncomp_chunksize)) {
 				error("chunk length is longer than allocated");
 				goto exit_2;
@@ -151,6 +172,12 @@ STATIC inline int INIT unlz4(u8 *input, long in_len,
 			}
 		}
 #ifdef PREBOOT
+		if (!fill) {
+			inp += 4;
+			size -= 4;
+			if (posp)
+				*posp += 4;
+		}
 		if (out_len >= uncomp_chunksize) {
 			dest_len = uncomp_chunksize;
 			out_len -= dest_len;
@@ -159,16 +186,30 @@ STATIC inline int INIT unlz4(u8 *input, long in_len,
 
 		ret = LZ4_decompress_fast(inp, outp, dest_len);
 		chunksize = ret;
-#else
-		dest_len = uncomp_chunksize;
-
-		ret = LZ4_decompress_safe(inp, outp, chunksize, dest_len);
-		dest_len = ret;
-#endif
 		if (ret < 0) {
 			error("Decoding failed");
 			goto exit_2;
 		}
+#else
+		dest_len = uncomp_chunksize;
+
+		ret = LZ4_decompress_safe(fill ? inp : inp + 4, outp,
+					  chunksize, dest_len);
+		if (ret < 0) {
+			if (!fill && decoded_any && unlz4_is_next_archive(inp, size))
+				goto exit_3;
+			error("Decoding failed");
+			goto exit_2;
+		}
+		if (!fill) {
+			inp += 4;
+			size -= 4;
+			if (posp)
+				*posp += 4;
+		}
+		dest_len = ret;
+		decoded_any = true;
+#endif
 
 		ret = -1;
 		if (flush && flush(outp, dest_len) != dest_len)

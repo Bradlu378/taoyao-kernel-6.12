@@ -31,7 +31,7 @@ static void lz4_destroy(struct zcomp_ctx *ctx)
 	if (!zctx)
 		return;
 
-	vfree(zctx->mem);
+	kvfree(zctx->mem);
 	kfree(zctx->dstrm);
 	kfree(zctx->cstrm);
 	kfree(zctx);
@@ -47,7 +47,7 @@ static int lz4_create(struct zcomp_params *params, struct zcomp_ctx *ctx)
 
 	ctx->context = zctx;
 	if (params->dict_sz == 0) {
-		zctx->mem = vmalloc(LZ4_MEM_COMPRESS);
+		zctx->mem = kvmalloc(LZ4_MEM_COMPRESS, GFP_KERNEL);
 		if (!zctx->mem)
 			goto error;
 	} else {

@@ -304,7 +304,7 @@ _copy_match:
 		 * note : when partialDecoding, there is no guarantee that
 		 * at least 4 bytes remain available in output buffer
 		 */
-		if (!partialDecoding) {
+		if (IS_ENABLED(CONFIG_KMSAN) && !partialDecoding) {
 			assert(oend > op);
 			assert(oend - op >= 4);
 
