@@ -136,6 +136,8 @@ static inline bool bio_has_crypt_ctx(struct bio *bio)
 void bio_crypt_set_ctx(struct bio *bio, const struct blk_crypto_key *key,
 		       const u64 dun[BLK_CRYPTO_DUN_ARRAY_SIZE],
 		       gfp_t gfp_mask);
+bool bio_crypt_set_ctx_nowait(struct bio *bio, const struct blk_crypto_key *key,
+			      const u64 dun[BLK_CRYPTO_DUN_ARRAY_SIZE]);
 
 bool bio_crypt_dun_is_contiguous(const struct bio_crypt_ctx *bc,
 				 unsigned int bytes,

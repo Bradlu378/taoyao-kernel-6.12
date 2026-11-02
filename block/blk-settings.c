@@ -59,16 +59,18 @@ void blk_apply_bdi_limits(struct backing_dev_info *bdi,
 		struct queue_limits *lim)
 {
 	/*
-	 * For read-ahead of large files to be effective, we need to read ahead
-	 * at least twice the optimal I/O size.
-	 *
-	 * There is no hardware limitation for the read-ahead size and the user
-	 * might have increased the read-ahead size through sysfs, so don't ever
-	 * decrease it.
+	 * Non-rotational UFS reports a 512 KiB io_opt hint, which would inflate
+	 * default read-ahead to 1024 KiB across sda and stacked dm-* targets
+	 * and cause severe read amplification on random 4 KiB page-cache reads.
+	 * Only scale default read-ahead by io_opt on rotational media, and
+	 * preserve explicit sysfs read_ahead_kb tuning once initialized.
 	 */
-	bdi->ra_pages = max3(bdi->ra_pages,
-				lim->io_opt * 2 / PAGE_SIZE,
-				VM_READAHEAD_PAGES);
+	if (lim->features & BLK_FEAT_ROTATIONAL)
+		bdi->ra_pages = max3(bdi->ra_pages,
+				     lim->io_opt * 2 / PAGE_SIZE,
+				     VM_READAHEAD_PAGES);
+	else if (!bdi->ra_pages)
+		bdi->ra_pages = VM_READAHEAD_PAGES;
 	bdi->io_pages = lim->max_sectors >> PAGE_SECTORS_SHIFT;
 }
 

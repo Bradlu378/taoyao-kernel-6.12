@@ -117,6 +117,21 @@ void bio_crypt_set_ctx(struct bio *bio, const struct blk_crypto_key *key,
 }
 EXPORT_SYMBOL_GPL(bio_crypt_set_ctx);
 
+bool bio_crypt_set_ctx_nowait(struct bio *bio, const struct blk_crypto_key *key,
+			      const u64 dun[BLK_CRYPTO_DUN_ARRAY_SIZE])
+{
+	struct bio_crypt_ctx *bc = mempool_alloc(bio_crypt_ctx_pool, GFP_NOWAIT);
+
+	if (!bc)
+		return false;
+
+	bc->bc_key = key;
+	memcpy(bc->bc_dun, dun, sizeof(bc->bc_dun));
+	bio->bi_crypt_context = bc;
+	return true;
+}
+EXPORT_SYMBOL_GPL(bio_crypt_set_ctx_nowait);
+
 void __bio_crypt_free_ctx(struct bio *bio)
 {
 	mempool_free(bio->bi_crypt_context, bio_crypt_ctx_pool);

@@ -475,7 +475,6 @@ QUEUE_LIM_RW_ENTRY(queue_iostats, "iostats");
 QUEUE_LIM_RW_ENTRY(queue_add_random, "add_random");
 QUEUE_LIM_RW_ENTRY(queue_stable_writes, "stable_writes");
 
-#ifdef CONFIG_BLK_WBT
 static ssize_t queue_var_store64(s64 *var, const char *page)
 {
 	int err;
@@ -489,6 +488,7 @@ static ssize_t queue_var_store64(s64 *var, const char *page)
 	return 0;
 }
 
+#ifdef CONFIG_BLK_WBT
 static ssize_t queue_wb_lat_show(struct gendisk *disk, char *page)
 {
 	if (!wbt_rq_qos(disk->queue))
@@ -543,9 +543,29 @@ static ssize_t queue_wb_lat_store(struct gendisk *disk, const char *page,
 
 	return count;
 }
+#else
+static ssize_t queue_wb_lat_show(struct gendisk *disk, char *page)
+{
+	return -EINVAL;
+}
+
+static ssize_t queue_wb_lat_store(struct gendisk *disk, const char *page,
+				  size_t count)
+{
+	ssize_t ret;
+	s64 val;
+
+	ret = queue_var_store64(&val, page);
+	if (ret < 0)
+		return ret;
+	if (val < -1)
+		return -EINVAL;
+
+	return count;
+}
+#endif
 
 QUEUE_RW_ENTRY(queue_wb_lat, "wbt_lat_usec");
-#endif
 
 /* Common attributes for bio-based and request-based queues. */
 static struct attribute *queue_attrs[] = {
@@ -599,9 +619,7 @@ static struct attribute *blk_mq_queue_attrs[] = {
 	&elv_iosched_entry.attr,
 	&queue_rq_affinity_entry.attr,
 	&queue_io_timeout_entry.attr,
-#ifdef CONFIG_BLK_WBT
 	&queue_wb_lat_entry.attr,
-#endif
 	NULL,
 };
 
