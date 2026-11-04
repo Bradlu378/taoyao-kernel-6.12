@@ -713,6 +713,8 @@ init_thread:
 		return err;
 	}
 
+	set_user_nice(fcc->f2fs_issue_flush, MIN_NICE);
+
 	return 0;
 }
 
@@ -5698,9 +5700,10 @@ int f2fs_build_segment_manager(struct f2fs_sb_info *sbi)
 		sm_info->rec_prefree_segments = DEF_MAX_RECLAIM_PREFREE_SEGMENTS;
 
 	if (!f2fs_lfs_mode(sbi))
-		sm_info->ipu_policy = BIT(F2FS_IPU_FSYNC);
-	sm_info->min_ipu_util = DEF_MIN_IPU_UTIL;
-	sm_info->min_fsync_blocks = DEF_MIN_FSYNC_BLOCKS;
+		sm_info->ipu_policy = BIT(F2FS_IPU_SSR) | BIT(F2FS_IPU_UTIL) |
+				      BIT(F2FS_IPU_FSYNC);
+	sm_info->min_ipu_util = 25;
+	sm_info->min_fsync_blocks = 32;
 	sm_info->min_seq_blocks = BLKS_PER_SEG(sbi);
 	sm_info->min_hot_blocks = DEF_MIN_HOT_BLOCKS;
 	sm_info->min_ssr_sections = reserved_sections(sbi);

@@ -2321,10 +2321,13 @@ static void default_options(struct f2fs_sb_info *sbi, bool remount)
 	set_opt(sbi, INLINE_DATA);
 	set_opt(sbi, INLINE_DENTRY);
 	set_opt(sbi, MERGE_CHECKPOINT);
+	set_opt(sbi, AGE_EXTENT_CACHE);
 	set_opt(sbi, LAZYTIME);
 	F2FS_OPTION(sbi).unusable_cap = 0;
-	if (!f2fs_is_readonly(sbi))
+	if (!f2fs_is_readonly(sbi)) {
 		set_opt(sbi, FLUSH_MERGE);
+		set_opt(sbi, GC_MERGE);
+	}
 	if (f2fs_sb_has_blkzoned(sbi))
 		F2FS_OPTION(sbi).fs_mode = FS_MODE_LFS;
 	else
@@ -5286,7 +5289,8 @@ static int __init init_inodecache(void)
 {
 	f2fs_inode_cachep = kmem_cache_create("f2fs_inode_cache",
 			sizeof(struct f2fs_inode_info), 0,
-			SLAB_RECLAIM_ACCOUNT|SLAB_ACCOUNT, NULL);
+			SLAB_RECLAIM_ACCOUNT | SLAB_ACCOUNT |
+			SLAB_HWCACHE_ALIGN, NULL);
 	return f2fs_inode_cachep ? 0 : -ENOMEM;
 }
 

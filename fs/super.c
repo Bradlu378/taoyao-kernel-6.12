@@ -2235,8 +2235,8 @@ int sb_init_dio_done_wq(struct super_block *sb)
 {
 	struct workqueue_struct *old;
 	struct workqueue_struct *wq = alloc_workqueue("dio/%s",
-						      WQ_MEM_RECLAIM, 0,
-						      sb->s_id);
+						      WQ_MEM_RECLAIM | WQ_HIGHPRI,
+						      0, sb->s_id);
 	if (!wq)
 		return -ENOMEM;
 	/*

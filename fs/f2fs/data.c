@@ -4615,17 +4615,29 @@ static int f2fs_iomap_begin(struct inode *inode, loff_t offset, loff_t length,
 	map.m_seg_type = f2fs_rw_hint_to_seg_type(F2FS_I_SB(inode),
 						inode->i_write_hint);
 
-	/*
-	 * If the blocks being overwritten are already allocated,
-	 * f2fs_map_lock and f2fs_balance_fs are not necessary.
-	 */
-	if ((flags & IOMAP_WRITE) &&
-		!__f2fs_overwrite_io(inode, offset, length, true))
+	if ((flags & IOMAP_WRITE) && f2fs_lfs_mode(F2FS_I_SB(inode)) &&
+	    !f2fs_is_pinned_file(inode)) {
+		if (flags & IOMAP_OVERWRITE_ONLY)
+			return -EAGAIN;
 		map.m_may_create = true;
+	}
 
 	err = f2fs_map_blocks(inode, &map, F2FS_GET_BLOCK_DIO);
 	if (err)
 		return err;
+
+	if ((flags & IOMAP_WRITE) && !map.m_may_create &&
+	    (!(map.m_flags & F2FS_MAP_MAPPED) || map.m_pblk == NEW_ADDR)) {
+		if (flags & IOMAP_OVERWRITE_ONLY)
+			return -EAGAIN;
+		map.m_lblk = F2FS_BYTES_TO_BLK(offset);
+		map.m_len = F2FS_BYTES_TO_BLK(offset + length - 1) -
+			    map.m_lblk + 1;
+		map.m_may_create = true;
+		err = f2fs_map_blocks(inode, &map, F2FS_GET_BLOCK_DIO);
+		if (err)
+			return err;
+	}
 
 	iomap->offset = F2FS_BLK_TO_BYTES(map.m_lblk);
 

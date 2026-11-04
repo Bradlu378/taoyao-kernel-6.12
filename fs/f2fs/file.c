@@ -5124,7 +5124,7 @@ static void f2fs_flush_buffered_write(struct address_space *mapping,
 }
 
 static ssize_t f2fs_dio_write_iter(struct kiocb *iocb, struct iov_iter *from,
-				   bool *may_need_sync)
+				   bool *may_need_sync, bool overwrite)
 {
 	struct file *file = iocb->ki_filp;
 	struct inode *inode = file_inode(file);
@@ -5141,8 +5141,9 @@ static ssize_t f2fs_dio_write_iter(struct kiocb *iocb, struct iov_iter *from,
 
 	if (iocb->ki_flags & IOCB_NOWAIT) {
 		/* f2fs_convert_inline_inode() and block allocation can block */
-		if (f2fs_has_inline_data(inode) ||
-		    !f2fs_overwrite_io(inode, pos, count)) {
+		if (!overwrite &&
+		    (f2fs_has_inline_data(inode) ||
+		     !f2fs_overwrite_io(inode, pos, count))) {
 			ret = -EAGAIN;
 			goto out;
 		}
@@ -5157,9 +5158,11 @@ static ssize_t f2fs_dio_write_iter(struct kiocb *iocb, struct iov_iter *from,
 			goto out;
 		}
 	} else {
-		ret = f2fs_convert_inline_inode(inode);
-		if (ret)
-			goto out;
+		if (!overwrite) {
+			ret = f2fs_convert_inline_inode(inode);
+			if (ret)
+				goto out;
+		}
 
 		f2fs_down_read(&fi->i_gc_rwsem[WRITE]);
 		if (do_opu)
@@ -5172,8 +5175,8 @@ static ssize_t f2fs_dio_write_iter(struct kiocb *iocb, struct iov_iter *from,
 	 * F2FS_DIO_WRITE counter will be decremented correctly in all cases.
 	 */
 	inc_page_count(sbi, F2FS_DIO_WRITE);
-	dio_flags = 0;
-	if (pos + count > inode->i_size)
+	dio_flags = overwrite ? IOMAP_DIO_OVERWRITE_ONLY : 0;
+	if (!overwrite && pos + count > i_size_read(inode))
 		dio_flags |= IOMAP_DIO_FORCE_WAIT;
 	dio = __iomap_dio_rw(iocb, from, &f2fs_iomap_ops,
 			     &f2fs_iomap_dio_write_ops, dio_flags, NULL, 0);
@@ -5193,7 +5196,7 @@ static ssize_t f2fs_dio_write_iter(struct kiocb *iocb, struct iov_iter *from,
 
 	if (ret < 0)
 		goto out;
-	if (pos + ret > inode->i_size)
+	if (!overwrite && pos + ret > inode->i_size)
 		f2fs_i_size_write(inode, pos + ret);
 	if (!do_opu)
 		set_inode_flag(inode, FI_UPDATE_WRITE);
@@ -5201,6 +5204,11 @@ static ssize_t f2fs_dio_write_iter(struct kiocb *iocb, struct iov_iter *from,
 	if (iov_iter_count(from)) {
 		ssize_t ret2;
 		loff_t bufio_start_pos = iocb->ki_pos;
+
+		if (overwrite) {
+			*may_need_sync = false;
+			goto out;
+		}
 
 		/*
 		 * The direct write was partial, so we need to fall back to a
@@ -5241,9 +5249,10 @@ static ssize_t f2fs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	const loff_t orig_pos = iocb->ki_pos;
 	const size_t orig_count = iov_iter_count(from);
 	loff_t target_size;
-	bool dio;
+	bool dio = false;
+	bool ilock_shared = false;
 	bool may_need_sync = true;
-	int preallocated;
+	int preallocated = 0;
 	const loff_t pos = iocb->ki_pos;
 	const ssize_t count = iov_iter_count(from);
 	ssize_t ret;
@@ -5263,16 +5272,47 @@ static ssize_t f2fs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 		goto out;
 	}
 
+	if ((iocb->ki_flags & IOCB_DIRECT) &&
+	    !(iocb->ki_flags & IOCB_APPEND) &&
+	    count > 0 && !f2fs_lfs_mode(F2FS_I_SB(inode)) &&
+	    pos + count <= i_size_read(inode))
+		ilock_shared = true;
+
 	if (iocb->ki_flags & IOCB_NOWAIT) {
-		if (!inode_trylock(inode)) {
+		if (ilock_shared) {
+			if (!inode_trylock_shared(inode)) {
+				ret = -EAGAIN;
+				goto out;
+			}
+		} else if (!inode_trylock(inode)) {
 			ret = -EAGAIN;
 			goto out;
 		}
 	} else {
-		inode_lock(inode);
+		if (ilock_shared)
+			inode_lock_shared(inode);
+		else
+			inode_lock(inode);
 	}
 
-	if (f2fs_is_pinned_file(inode) &&
+	if (ilock_shared) {
+		if (!IS_NOSEC(inode) || f2fs_has_inline_data(inode) ||
+		    f2fs_is_atomic_file(inode) ||
+		    !f2fs_should_use_dio(inode, iocb, from) ||
+		    iocb->ki_pos + iov_iter_count(from) > i_size_read(inode) ||
+		    !f2fs_overwrite_io(inode, iocb->ki_pos,
+				       iov_iter_count(from))) {
+			inode_unlock_shared(inode);
+			ilock_shared = false;
+			if (iocb->ki_flags & IOCB_NOWAIT) {
+				ret = -EAGAIN;
+				goto out;
+			}
+			inode_lock(inode);
+		}
+	}
+
+	if (!ilock_shared && f2fs_is_pinned_file(inode) &&
 	    !f2fs_overwrite_io(inode, pos, count)) {
 		ret = -EIO;
 		goto out_unlock;
@@ -5283,7 +5323,7 @@ static ssize_t f2fs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 		goto out_unlock;
 
 	/* Determine whether we will do a direct write or a buffered write. */
-	dio = f2fs_should_use_dio(inode, iocb, from);
+	dio = ilock_shared ? true : f2fs_should_use_dio(inode, iocb, from);
 
 	/* dio is not compatible w/ atomic write */
 	if (dio && f2fs_is_atomic_file(inode)) {
@@ -5293,7 +5333,8 @@ static ssize_t f2fs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 
 	/* Possibly preallocate the blocks for the write. */
 	target_size = iocb->ki_pos + iov_iter_count(from);
-	preallocated = f2fs_preallocate_blocks(iocb, from, dio);
+	if (!ilock_shared)
+		preallocated = f2fs_preallocate_blocks(iocb, from, dio);
 	if (preallocated < 0) {
 		ret = preallocated;
 	} else {
@@ -5303,28 +5344,55 @@ static ssize_t f2fs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 
 		/* Do the actual write. */
 		ret = dio ?
-			f2fs_dio_write_iter(iocb, from, &may_need_sync) :
+			f2fs_dio_write_iter(iocb, from, &may_need_sync,
+					    ilock_shared) :
 			f2fs_buffered_write_iter(iocb, from);
+
+		if (ilock_shared && ret == -EAGAIN &&
+		    !(iocb->ki_flags & IOCB_NOWAIT)) {
+			inode_unlock_shared(inode);
+			ilock_shared = false;
+			inode_lock(inode);
+			dio = f2fs_should_use_dio(inode, iocb, from);
+			if (dio && f2fs_is_atomic_file(inode)) {
+				ret = -EOPNOTSUPP;
+				goto out_unlock;
+			}
+			preallocated = f2fs_preallocate_blocks(iocb, from, dio);
+			if (preallocated < 0)
+				ret = preallocated;
+			else
+				ret = dio ?
+					f2fs_dio_write_iter(iocb, from,
+							    &may_need_sync,
+							    false) :
+					f2fs_buffered_write_iter(iocb, from);
+		}
 
 		if (trace_f2fs_datawrite_end_enabled())
 			trace_f2fs_datawrite_end(inode, orig_pos, ret);
 	}
 
-	/* Don't leave any preallocated blocks around past i_size. */
-	if (preallocated && i_size_read(inode) < target_size) {
-		f2fs_down_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
-		filemap_invalidate_lock(inode->i_mapping);
-		if (!f2fs_truncate(inode))
+	if (!ilock_shared) {
+		/* Don't leave any preallocated blocks around past i_size. */
+		if (preallocated && i_size_read(inode) < target_size) {
+			f2fs_down_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
+			filemap_invalidate_lock(inode->i_mapping);
+			if (!f2fs_truncate(inode))
+				file_dont_truncate(inode);
+			filemap_invalidate_unlock(inode->i_mapping);
+			f2fs_up_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
+		} else {
 			file_dont_truncate(inode);
-		filemap_invalidate_unlock(inode->i_mapping);
-		f2fs_up_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
-	} else {
-		file_dont_truncate(inode);
-	}
+		}
 
-	clear_inode_flag(inode, FI_PREALLOCATED_ALL);
+		clear_inode_flag(inode, FI_PREALLOCATED_ALL);
+	}
 out_unlock:
-	inode_unlock(inode);
+	if (ilock_shared)
+		inode_unlock_shared(inode);
+	else
+		inode_unlock(inode);
 out:
 	trace_f2fs_file_write_iter(inode, orig_pos, orig_count, ret);
 
@@ -5518,5 +5586,6 @@ const struct file_operations f2fs_file_operations = {
 	.splice_read	= f2fs_file_splice_read,
 	.splice_write	= iter_file_splice_write,
 	.fadvise	= f2fs_file_fadvise,
-	.fop_flags	= FOP_BUFFER_RASYNC | FOP_DONTCACHE,
+	.fop_flags	= FOP_BUFFER_RASYNC | FOP_DIO_PARALLEL_WRITE |
+			  FOP_DONTCACHE,
 };
