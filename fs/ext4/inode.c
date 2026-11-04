@@ -484,6 +484,13 @@ static int ext4_map_query_blocks(handle_t *handle, struct inode *inode,
 		WARN_ON(1);
 	}
 
+	if (map->m_flags & EXT4_MAP_MAPPED) {
+		int err = check_block_validity(inode, map);
+
+		if (unlikely(err))
+			return err;
+	}
+
 	status = map->m_flags & EXT4_MAP_UNWRITTEN ?
 			EXTENT_STATUS_UNWRITTEN : EXTENT_STATUS_WRITTEN;
 	ext4_es_insert_extent(inode, map->m_lblk, map->m_len,
@@ -653,6 +660,8 @@ int ext4_map_blocks(handle_t *handle, struct inode *inode,
 		ext4_map_blocks_es_recheck(handle, inode, map,
 					   &orig_map, flags);
 #endif
+		if (sb_rdonly(inode->i_sb))
+			goto has_blocks;
 		goto found;
 	}
 	/*
@@ -669,6 +678,8 @@ int ext4_map_blocks(handle_t *handle, struct inode *inode,
 	down_read(&EXT4_I(inode)->i_data_sem);
 	retval = ext4_map_query_blocks(handle, inode, map);
 	up_read((&EXT4_I(inode)->i_data_sem));
+	if (retval <= 0 || sb_rdonly(inode->i_sb))
+		goto has_blocks;
 
 found:
 	if (retval > 0 && map->m_flags & EXT4_MAP_MAPPED) {
@@ -677,6 +688,7 @@ found:
 			return ret;
 	}
 
+has_blocks:
 	/* If it is only a block(s) look up */
 	if ((flags & EXT4_GET_BLOCKS_CREATE) == 0)
 		return retval;

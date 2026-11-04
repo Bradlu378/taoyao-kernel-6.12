@@ -107,7 +107,10 @@ void fuse_change_entry_timeout(struct dentry *entry, struct fuse_entry_out *o)
 
 void fuse_invalidate_attr_mask(struct inode *inode, u32 mask)
 {
-	set_mask_bits(&get_fuse_inode(inode)->inval_mask, 0, mask);
+	struct fuse_inode *fi = get_fuse_inode(inode);
+
+	if ((READ_ONCE(fi->inval_mask) & mask) != mask)
+		set_mask_bits(&fi->inval_mask, 0, mask);
 }
 
 /*

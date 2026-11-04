@@ -16,7 +16,15 @@ static void fuse_file_accessed(struct file *file)
 {
 	struct inode *inode = file_inode(file);
 
-	fuse_invalidate_atime(inode);
+	if (!(file->f_flags & O_NOATIME) && !IS_NOATIME(inode))
+		fuse_invalidate_atime(inode);
+}
+
+static inline void fuse_passthrough_flush_dirty(struct inode *inode)
+{
+	if (unlikely(!mapping_empty(inode->i_mapping) ||
+		     (READ_ONCE(inode->i_state) & I_DIRTY)))
+		write_inode_now(inode, 1);
 }
 
 static void fuse_passthrough_end_write(struct file *file, loff_t pos, ssize_t ret)
@@ -62,7 +70,7 @@ ssize_t fuse_passthrough_read_iter(struct kiocb *iocb, struct iov_iter *iter)
 		return 0;
 
 	/* Flush any dirtied cache pages from fuse cache */
-	write_inode_now(file_inode(file), 1);
+	fuse_passthrough_flush_dirty(file_inode(file));
 	ret = backing_file_read_iter(backing_file, iter, iocb, iocb->ki_flags,
 				     &ctx);
 
@@ -114,7 +122,7 @@ ssize_t fuse_passthrough_splice_read(struct file *in, loff_t *ppos,
 		 backing_file, ppos ? *ppos : 0, len, flags);
 
 	/* Flush any dirtied cache pages from fuse cache */
-	write_inode_now(file_inode(in), 1);
+	fuse_passthrough_flush_dirty(file_inode(in));
 	return backing_file_splice_read(backing_file, ppos, pipe, len, flags,
 					&ctx);
 }

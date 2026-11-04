@@ -2113,123 +2113,123 @@ static inline int fuse_bpf_run(struct bpf_prog *prog, struct fuse_bpf_args *fba)
 			 args...)					\
 ({									\
 	struct fuse_err_ret fer = {0};					\
-	int ext_flags;							\
 	struct fuse_inode *fuse_inode = get_fuse_inode(inode);		\
-	struct fuse_mount *fm = get_fuse_mount(inode);			\
-	io feo = {0};							\
-	struct fuse_bpf_args fa = {0}, fa_backup = {0};			\
-	bool locked;							\
-	ssize_t res;							\
-	void *err;							\
-	int i;								\
-	bool initialized = false;					\
 									\
-	do {								\
-		if (!fuse_inode || !fuse_inode->backing_inode)		\
-			break;						\
+	if (unlikely(fuse_inode && fuse_inode->backing_inode)) {	\
+		int ext_flags;						\
+		struct fuse_mount *fm = get_fuse_mount(inode);		\
+		io feo = {0};						\
+		struct fuse_bpf_args fa = {0}, fa_backup = {0};		\
+		bool locked;						\
+		ssize_t res;						\
+		void *err;						\
+		int i;							\
+		bool initialized = false;				\
 									\
-		err = ERR_PTR(initialize(&fa, &feo, args));		\
-		if (err) {						\
-			fer = (struct fuse_err_ret) {			\
-				err,					\
-				true,					\
-			};						\
-			break;						\
-		}							\
-		initialized = true;					\
-									\
-		fa_backup = fa;						\
-		fa.opcode |= FUSE_PREFILTER;				\
-		for (i = 0; i < fa.in_numargs; ++i)			\
-			fa.out_args[i] = (struct fuse_bpf_arg) {	\
-				.size = fa.in_args[i].size,		\
-				.value = (void *)fa.in_args[i].value,	\
-			};						\
-		fa.out_numargs = fa.in_numargs;				\
-									\
-		ext_flags = fuse_inode->bpf ?				\
-			fuse_bpf_run(fuse_inode->bpf, &fa) :		\
-			FUSE_BPF_BACKING;				\
-		if (ext_flags < 0) {					\
-			fer = (struct fuse_err_ret) {			\
-				ERR_PTR(ext_flags),			\
-				true,					\
-			};						\
-			break;						\
-		}							\
-									\
-		if (ext_flags & FUSE_BPF_USER_FILTER) {			\
-			locked = fuse_lock_inode(inode);		\
-			res = fuse_bpf_simple_request(fm, &fa);		\
-			fuse_unlock_inode(inode, locked);		\
-			if (res < 0) {					\
+		do {							\
+			err = ERR_PTR(initialize(&fa, &feo, args));	\
+			if (err) {					\
 				fer = (struct fuse_err_ret) {		\
-					ERR_PTR(res),			\
+					err,				\
 					true,				\
 				};					\
 				break;					\
 			}						\
-		}							\
+			initialized = true;				\
 									\
-		if (!(ext_flags & FUSE_BPF_BACKING))			\
-			break;						\
+			fa_backup = fa;					\
+			fa.opcode |= FUSE_PREFILTER;			\
+			for (i = 0; i < fa.in_numargs; ++i)		\
+				fa.out_args[i] = (struct fuse_bpf_arg) { \
+					.size = fa.in_args[i].size,	\
+					.value = (void *)fa.in_args[i].value, \
+				};					\
+			fa.out_numargs = fa.in_numargs;			\
 									\
-		fa.opcode &= ~FUSE_PREFILTER;				\
-		for (i = 0; i < fa.in_numargs; ++i)			\
-			fa.in_args[i] = (struct fuse_bpf_in_arg) {	\
-				.size = fa.out_args[i].size,		\
-				.value = fa.out_args[i].value,		\
-			};						\
-		for (i = 0; i < fa_backup.out_numargs; ++i)		\
-			fa.out_args[i] = (struct fuse_bpf_arg) {	\
-				.size = fa_backup.out_args[i].size,	\
-				.value = fa_backup.out_args[i].value,	\
-			};						\
-		fa.out_numargs = fa_backup.out_numargs;			\
+			ext_flags = fuse_inode->bpf ?			\
+				fuse_bpf_run(fuse_inode->bpf, &fa) :	\
+				FUSE_BPF_BACKING;			\
+			if (ext_flags < 0) {				\
+				fer = (struct fuse_err_ret) {		\
+					ERR_PTR(ext_flags),		\
+					true,				\
+				};					\
+				break;					\
+			}						\
 									\
-		fer = (struct fuse_err_ret) {				\
-			ERR_PTR(backing(&fa, args)),			\
-			true,						\
-		};							\
-		if (IS_ERR(fer.result))					\
-			fa.error_in = PTR_ERR(fer.result);		\
-		if (!(ext_flags & FUSE_BPF_POST_FILTER))		\
-			break;						\
+			if (ext_flags & FUSE_BPF_USER_FILTER) {		\
+				locked = fuse_lock_inode(inode);	\
+				res = fuse_bpf_simple_request(fm, &fa);	\
+				fuse_unlock_inode(inode, locked);	\
+				if (res < 0) {				\
+					fer = (struct fuse_err_ret) {	\
+						ERR_PTR(res),		\
+						true,			\
+					};				\
+					break;				\
+				}					\
+			}						\
 									\
-		fa.opcode |= FUSE_POSTFILTER;				\
-		for (i = 0; i < fa.out_numargs; ++i)			\
-			fa.in_args[fa.in_numargs++] =			\
-				(struct fuse_bpf_in_arg) {		\
+			if (!(ext_flags & FUSE_BPF_BACKING))		\
+				break;					\
+									\
+			fa.opcode &= ~FUSE_PREFILTER;			\
+			for (i = 0; i < fa.in_numargs; ++i)		\
+				fa.in_args[i] = (struct fuse_bpf_in_arg) { \
 					.size = fa.out_args[i].size,	\
 					.value = fa.out_args[i].value,	\
 				};					\
-		ext_flags = fuse_bpf_run(fuse_inode->bpf, &fa);		\
-		if (ext_flags < 0) {					\
+			for (i = 0; i < fa_backup.out_numargs; ++i)	\
+				fa.out_args[i] = (struct fuse_bpf_arg) { \
+					.size = fa_backup.out_args[i].size, \
+					.value = fa_backup.out_args[i].value, \
+				};					\
+			fa.out_numargs = fa_backup.out_numargs;		\
+									\
 			fer = (struct fuse_err_ret) {			\
-				ERR_PTR(ext_flags),			\
+				ERR_PTR(backing(&fa, args)),		\
 				true,					\
 			};						\
-			break;						\
-		}							\
-		if (!(ext_flags & FUSE_BPF_USER_FILTER))		\
-			break;						\
+			if (IS_ERR(fer.result))				\
+				fa.error_in = PTR_ERR(fer.result);	\
+			if (!(ext_flags & FUSE_BPF_POST_FILTER))	\
+				break;					\
 									\
-		fa.out_args[0].size = fa_backup.out_args[0].size;	\
-		fa.out_args[1].size = fa_backup.out_args[1].size;	\
-		fa.out_numargs = fa_backup.out_numargs;			\
-		locked = fuse_lock_inode(inode);			\
-		res = fuse_bpf_simple_request(fm, &fa);			\
-		fuse_unlock_inode(inode, locked);			\
-		if (res < 0) {						\
-			fer.result = ERR_PTR(res);			\
-			break;						\
-		}							\
-	} while (false);						\
+			fa.opcode |= FUSE_POSTFILTER;			\
+			for (i = 0; i < fa.out_numargs; ++i)		\
+				fa.in_args[fa.in_numargs++] =		\
+					(struct fuse_bpf_in_arg) {	\
+						.size = fa.out_args[i].size, \
+						.value = fa.out_args[i].value, \
+					};				\
+			ext_flags = fuse_bpf_run(fuse_inode->bpf, &fa);	\
+			if (ext_flags < 0) {				\
+				fer = (struct fuse_err_ret) {		\
+					ERR_PTR(ext_flags),		\
+					true,				\
+				};					\
+				break;					\
+			}						\
+			if (!(ext_flags & FUSE_BPF_USER_FILTER))	\
+				break;					\
 									\
-	if (initialized && fer.ret) {					\
-		err = finalize(&fa, args);				\
-		if (err)						\
-			fer.result = err;				\
+			fa.out_args[0].size = fa_backup.out_args[0].size; \
+			fa.out_args[1].size = fa_backup.out_args[1].size; \
+			fa.out_numargs = fa_backup.out_numargs;		\
+			locked = fuse_lock_inode(inode);		\
+			res = fuse_bpf_simple_request(fm, &fa);		\
+			fuse_unlock_inode(inode, locked);		\
+			if (res < 0) {					\
+				fer.result = ERR_PTR(res);		\
+				break;					\
+			}						\
+		} while (false);					\
+									\
+		if (initialized && fer.ret) {				\
+			err = finalize(&fa, args);			\
+			if (err)					\
+				fer.result = err;			\
+		}							\
 	}								\
 									\
 	fer;								\
