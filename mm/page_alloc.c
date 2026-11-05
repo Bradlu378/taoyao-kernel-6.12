@@ -349,8 +349,8 @@ const char * const migratetype_names[MIGRATE_TYPES] = {
 
 int min_free_kbytes = 1024;
 int user_min_free_kbytes = -1;
-static int watermark_boost_factor __read_mostly = 15000;
-static int watermark_scale_factor = 10;
+static int watermark_boost_factor __read_mostly;
+static int watermark_scale_factor = 20;
 
 /* movable_zone is the "real" zone pages in ZONE_MOVABLE are taken from */
 int movable_zone;
@@ -6133,7 +6133,7 @@ static int zone_batchsize(struct zone *zone)
 #endif
 }
 
-static int percpu_pagelist_high_fraction;
+static int percpu_pagelist_high_fraction = 128;
 static int zone_highsize(struct zone *zone, int batch, int cpu_online,
 			 int high_fraction)
 {
@@ -6263,7 +6263,7 @@ static void zone_set_pageset_high_and_batch(struct zone *zone, int cpu_online)
 	} else {
 		new_high_min = zone_highsize(zone, new_batch, cpu_online, 0);
 		new_high_max = zone_highsize(zone, new_batch, cpu_online,
-					     MIN_PERCPU_PAGELIST_HIGH_FRACTION);
+					     max(MIN_PERCPU_PAGELIST_HIGH_FRACTION, 128));
 	}
 
 	if (zone->pageset_high_min == new_high_min &&
@@ -6780,8 +6780,11 @@ static int watermark_scale_factor_sysctl_handler(const struct ctl_table *table, 
 	if (rc)
 		return rc;
 
-	if (write)
+	if (write) {
+		if (watermark_scale_factor < 15)
+			watermark_scale_factor = 15;
 		setup_per_zone_wmarks();
+	}
 
 	return 0;
 }
