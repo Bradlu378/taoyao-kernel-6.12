@@ -9,6 +9,9 @@
 config CLOCKSOURCE_WATCHDOG
 	bool
 
+config ALARMTIMER_RTC_DEV_WAKEUP
+	def_bool MACH_XIAOMI_TAOYAO
+
 # Architecture has extra clocksource data
 config ARCH_CLOCKSOURCE_DATA
 	bool
