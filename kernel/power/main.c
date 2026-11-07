@@ -965,8 +965,28 @@ power_attr(pm_freeze_timeout);
 
 #endif	/* CONFIG_FREEZER*/
 
+#ifndef CONFIG_HIBERNATION
+static ssize_t disk_show(struct kobject *kobj, struct kobj_attribute *attr,
+			 char *buf)
+{
+	return sysfs_emit(buf, "[disabled]\n");
+}
+power_attr_ro(disk);
+
+static ssize_t image_size_show(struct kobject *kobj,
+			       struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "0\n");
+}
+power_attr_ro(image_size);
+#endif /* !CONFIG_HIBERNATION */
+
 static struct attribute * g[] = {
 	&state_attr.attr,
+#ifndef CONFIG_HIBERNATION
+	&disk_attr.attr,
+	&image_size_attr.attr,
+#endif
 #ifdef CONFIG_PM_TRACE
 	&pm_trace_attr.attr,
 	&pm_trace_dev_match_attr.attr,
