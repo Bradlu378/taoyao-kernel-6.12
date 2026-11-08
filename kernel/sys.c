@@ -6,6 +6,7 @@
  */
 
 #include <linux/export.h>
+#include <linux/init.h>
 #include <linux/mm.h>
 #include <linux/mm_inline.h>
 #include <linux/utsname.h>
@@ -1326,13 +1327,41 @@ static int override_release(char __user *release, size_t len)
 	return ret;
 }
 
+#ifdef CONFIG_UTS_QGKI_NETMGRD_COMPAT
+/* Consume legacy bpf_kver_spoof= cmdline token so init ignores it. */
+static int __init bpf_kver_spoof_setup(char *str)
+{
+	pr_warn("bpf_kver_spoof=%s ignored, use ro.bpf.kver_override\n",
+		str ? str : "");
+	return 1;
+}
+__setup("bpf_kver_spoof=", bpf_kver_spoof_setup);
+#endif
+
 SYSCALL_DEFINE1(newuname, struct new_utsname __user *, name)
 {
 	struct new_utsname tmp;
+#ifdef CONFIG_UTS_QGKI_NETMGRD_COMPAT
+	kuid_t euid = current_euid();
+	char comm[TASK_COMM_LEN];
+#endif
 
 	down_read(&uts_sem);
 	memcpy(&tmp, utsname(), sizeof(tmp));
 	up_read(&uts_sem);
+
+#ifdef CONFIG_UTS_QGKI_NETMGRD_COMPAT
+	if (uid_eq(euid, GLOBAL_ROOT_UID) || __kuid_val(euid) == 1001) {
+		get_task_comm(comm, current->group_leader);
+		if (!strcmp(comm, "netmgrd"))
+			snprintf(tmp.release, sizeof(tmp.release),
+				 "%u.%u.%u-qgki",
+				 LINUX_VERSION_MAJOR,
+				 LINUX_VERSION_PATCHLEVEL,
+				 LINUX_VERSION_SUBLEVEL);
+	}
+#endif
+
 	if (copy_to_user(name, &tmp, sizeof(tmp)))
 		return -EFAULT;
 

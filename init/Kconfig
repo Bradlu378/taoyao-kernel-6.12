@@ -615,6 +615,9 @@ config SCHED_HW_PRESSURE
 	  This requires the architecture to implement
 	  arch_update_hw_pressure() and arch_scale_thermal_pressure().
 
+config UTS_QGKI_NETMGRD_COMPAT
+	def_bool MACH_XIAOMI_TAOYAO
+
 config BSD_PROCESS_ACCT
 	bool "BSD Process Accounting"
 	depends on MULTIUSER
