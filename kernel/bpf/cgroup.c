@@ -58,6 +58,7 @@ bpf_prog_run_array_cg(const struct cgroup_bpf *cgrp,
 	u32 func_ret;
 
 	run_ctx.retval = retval;
+	run_ctx.retval_set = 0;
 	migrate_disable();
 	rcu_read_lock();
 	array = rcu_dereference(cgrp->effective[atype]);
@@ -65,13 +66,17 @@ bpf_prog_run_array_cg(const struct cgroup_bpf *cgrp,
 	old_run_ctx = bpf_set_run_ctx(&run_ctx.run_ctx);
 	while ((prog = READ_ONCE(item->prog))) {
 		run_ctx.prog_item = item;
+		run_ctx.retval_set = 0;
 		func_ret = run_prog(prog, ctx);
 		if (ret_flags) {
 			*(ret_flags) |= (func_ret >> 1);
 			func_ret &= 1;
 		}
-		if (!func_ret && !IS_ERR_VALUE((long)run_ctx.retval))
+		if (!func_ret && ((!run_ctx.retval_set && run_ctx.retval == retval) ||
+				  !IS_ERR_VALUE((long)run_ctx.retval))) {
 			run_ctx.retval = -EPERM;
+			run_ctx.retval_set = 1;
+		}
 		item++;
 	}
 	bpf_reset_run_ctx(old_run_ctx);
@@ -1404,7 +1409,8 @@ int __cgroup_bpf_run_filter_skb(struct sock *sk,
 	cgrp = sock_cgroup_ptr(&sk->sk_cgrp_data);
 	save_sk = skb->sk;
 	skb->sk = sk;
-	__skb_push(skb, offset);
+	if (unlikely(offset))
+		__skb_push(skb, offset);
 
 	/* compute pointers for the bpf prog */
 	bpf_compute_and_save_data_end(skb, &saved_data_end);
@@ -1446,7 +1452,8 @@ int __cgroup_bpf_run_filter_skb(struct sock *sk,
 			ret = -EFAULT;
 	}
 	bpf_restore_data_end(skb, saved_data_end);
-	__skb_pull(skb, offset);
+	if (unlikely(offset))
+		__skb_pull(skb, offset);
 	skb->sk = save_sk;
 
 	return ret;
@@ -1634,6 +1641,7 @@ BPF_CALL_1(bpf_set_retval, int, retval)
 		container_of(current->bpf_ctx, struct bpf_cg_run_ctx, run_ctx);
 
 	ctx->retval = retval;
+	ctx->retval_set = 1;
 	return 0;
 }
 
@@ -2510,6 +2518,10 @@ static u32 cg_sockopt_convert_ctx_access(enum bpf_access_type type,
 					       treg, si->src_reg,
 					       offsetof(struct bpf_cg_run_ctx, retval),
 					       si->imm);
+			*insn++ = BPF_ST_MEM(BPF_FIELD_SIZEOF(struct bpf_cg_run_ctx, retval_set),
+					     treg,
+					     offsetof(struct bpf_cg_run_ctx, retval_set),
+					     1);
 			*insn++ = BPF_LDX_MEM(BPF_DW, treg, si->dst_reg,
 					      offsetof(struct bpf_sockopt_kern, tmp_reg));
 		} else {
