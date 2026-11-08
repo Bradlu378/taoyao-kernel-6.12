@@ -116,8 +116,7 @@ enum {
 	BINDER_DEBUG_PRIORITY_CAP           = 1U << 13,
 	BINDER_DEBUG_SPINLOCKS              = 1U << 14,
 };
-static uint32_t binder_debug_mask = BINDER_DEBUG_USER_ERROR |
-	BINDER_DEBUG_FAILED_TRANSACTION | BINDER_DEBUG_DEAD_TRANSACTION;
+static uint32_t binder_debug_mask = BINDER_DEBUG_USER_ERROR;
 module_param_named(debug_mask, binder_debug_mask, uint, 0644);
 
 char *binder_devices_param = CONFIG_ANDROID_BINDER_DEVICES;
@@ -3127,8 +3126,9 @@ static int binder_proc_transaction(struct binder_transaction *t,
 		t_outdated->buffer = NULL;
 		buffer->transaction = NULL;
 		trace_binder_transaction_update_buffer_release(buffer);
-		binder_release_entire_buffer(proc, NULL, buffer, false);
+		binder_release_entire_buffer(proc, NULL, buffer, true);
 		binder_alloc_free_buf(&proc->alloc, buffer);
+		binder_free_txn_fixups(t_outdated);
 		kfree(t_outdated);
 		binder_stats_deleted(BINDER_STAT_TRANSACTION);
 	}
@@ -3286,7 +3286,8 @@ static void binder_transaction(struct binder_proc *proc,
 	struct binder_thread *target_thread = NULL;
 	struct binder_node *target_node = NULL;
 	struct binder_transaction *in_reply_to = NULL;
-	struct binder_transaction_log_entry *e;
+	struct binder_transaction_log_entry *e = NULL;
+	int to_node_debug_id = 0, to_proc_pid = 0, to_thread_pid = 0;
 	uint32_t return_error = 0;
 	uint32_t return_error_param = 0;
 	uint32_t return_error_line = 0;
@@ -3294,7 +3295,7 @@ static void binder_transaction(struct binder_proc *proc,
 	binder_size_t last_fixup_min_off = 0;
 	struct binder_context *context = proc->context;
 	int t_debug_id = atomic_inc_return(&binder_last_id);
-	ktime_t t_start_time = ktime_get();
+	ktime_t t_start_time = ktime_get_coarse();
 	char *secctx = NULL;
 	u32 secctx_sz = 0;
 	struct list_head sgc_head;
@@ -3305,19 +3306,17 @@ static void binder_transaction(struct binder_proc *proc,
 	INIT_LIST_HEAD(&sgc_head);
 	INIT_LIST_HEAD(&pf_head);
 
-	e = binder_transaction_log_add(&binder_transaction_log);
-	e->debug_id = t_debug_id;
-	e->call_type = reply ? 2 : !!(tr->flags & TF_ONE_WAY);
-	e->from_proc = proc->pid;
-	e->from_thread = thread->pid;
-	e->target_handle = tr->target.handle;
-	e->data_size = tr->data_size;
-	e->offsets_size = tr->offsets_size;
-	strscpy(e->context_name, proc->context->name, BINDERFS_MAX_NAME);
-
-	binder_inner_proc_lock(proc);
-	binder_set_extended_error(&thread->ee, t_debug_id, BR_OK, 0);
-	binder_inner_proc_unlock(proc);
+	if (unlikely(READ_ONCE(binder_debug_mask) & BINDER_DEBUG_TRANSACTION)) {
+		e = binder_transaction_log_add(&binder_transaction_log);
+		e->debug_id = t_debug_id;
+		e->call_type = reply ? 2 : !!(tr->flags & TF_ONE_WAY);
+		e->from_proc = proc->pid;
+		e->from_thread = thread->pid;
+		e->target_handle = tr->target.handle;
+		e->data_size = tr->data_size;
+		e->offsets_size = tr->offsets_size;
+		strscpy(e->context_name, proc->context->name, BINDERFS_MAX_NAME);
+	}
 
 	t = kzalloc(sizeof(*t), GFP_KERNEL);
 	if (!t) {
@@ -3344,6 +3343,7 @@ static void binder_transaction(struct binder_proc *proc,
 
 	if (reply) {
 		binder_inner_proc_lock(proc);
+		binder_set_extended_error(&thread->ee, t_debug_id, BR_OK, 0);
 		in_reply_to = thread->transaction_stack;
 		if (in_reply_to == NULL) {
 			binder_inner_proc_unlock(proc);
@@ -3453,7 +3453,9 @@ static void binder_transaction(struct binder_proc *proc,
 			return_error_line = __LINE__;
 			goto err_dead_binder;
 		}
-		e->to_node = target_node->debug_id;
+		to_node_debug_id = target_node->debug_id;
+		if (unlikely(e))
+			e->to_node = to_node_debug_id;
 		if (WARN_ON(proc == target_proc)) {
 			binder_txn_error("%d:%d self transactions not allowed\n",
 				thread->pid, proc->pid);
@@ -3473,6 +3475,7 @@ static void binder_transaction(struct binder_proc *proc,
 			goto err_invalid_target_handle;
 		}
 		binder_inner_proc_lock(proc);
+		binder_set_extended_error(&thread->ee, t_debug_id, BR_OK, 0);
 
 		w = list_first_entry_or_null(&thread->todo,
 					     struct binder_work, entry);
@@ -3536,8 +3539,12 @@ static void binder_transaction(struct binder_proc *proc,
 	t->to_proc = target_proc;
 	t->to_thread = target_thread;
 	if (target_thread)
-		e->to_thread = target_thread->pid;
-	e->to_proc = target_proc->pid;
+		to_thread_pid = target_thread->pid;
+	to_proc_pid = target_proc->pid;
+	if (unlikely(e)) {
+		e->to_thread = to_thread_pid;
+		e->to_proc = to_proc_pid;
+	}
 
 	trace_android_vh_binder_transaction_init(t);
 
@@ -4067,8 +4074,10 @@ static void binder_transaction(struct binder_proc *proc,
 	 * write barrier to synchronize with initialization
 	 * of log entry
 	 */
-	smp_wmb();
-	WRITE_ONCE(e->debug_id_done, t_debug_id);
+	if (unlikely(e)) {
+		smp_wmb();
+		WRITE_ONCE(e->debug_id_done, t_debug_id);
+	}
 	return;
 
 err_dead_proc_or_thread:
@@ -4135,17 +4144,36 @@ err_alloc_t_failed:
 	{
 		struct binder_transaction_log_entry *fe;
 
-		e->return_error = return_error;
-		e->return_error_param = return_error_param;
-		e->return_error_line = return_error_line;
 		fe = binder_transaction_log_add(&binder_transaction_log_failed);
-		*fe = *e;
+		if (unlikely(e)) {
+			e->return_error = return_error;
+			e->return_error_param = return_error_param;
+			e->return_error_line = return_error_line;
+			*fe = *e;
+		} else {
+			fe->debug_id = t_debug_id;
+			fe->call_type = reply ? 2 : !!(tr->flags & TF_ONE_WAY);
+			fe->from_proc = proc->pid;
+			fe->from_thread = thread->pid;
+			fe->to_node = to_node_debug_id;
+			fe->to_proc = to_proc_pid;
+			fe->to_thread = to_thread_pid;
+			fe->target_handle = tr->target.handle;
+			fe->data_size = tr->data_size;
+			fe->offsets_size = tr->offsets_size;
+			strscpy(fe->context_name, proc->context->name,
+				BINDERFS_MAX_NAME);
+			fe->return_error = return_error;
+			fe->return_error_param = return_error_param;
+			fe->return_error_line = return_error_line;
+		}
 		/*
 		 * write barrier to synchronize with initialization
 		 * of log entry
 		 */
 		smp_wmb();
-		WRITE_ONCE(e->debug_id_done, t_debug_id);
+		if (unlikely(e))
+			WRITE_ONCE(e->debug_id_done, t_debug_id);
 		WRITE_ONCE(fe->debug_id_done, t_debug_id);
 	}
 
@@ -6710,7 +6738,7 @@ static void print_binder_transaction_ilocked(struct seq_file *m,
 {
 	struct binder_proc *to_proc;
 	struct binder_buffer *buffer = t->buffer;
-	ktime_t current_time = ktime_get();
+	ktime_t current_time = ktime_get_coarse();
 
 	spin_lock(&t->lock);
 	to_proc = t->to_proc;
