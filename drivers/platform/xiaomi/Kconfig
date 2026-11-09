@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-2.0-only
+menu "Xiaomi board selection"
+
+config MACH_XIAOMI
+	bool "Support for Xiaomi products"
+	depends on ARCH_QCOM
+	help
+	  This adds support for Xiaomi products.
+
+config MACH_XIAOMI_SM7325
+	bool "Support for Xiaomi SM7325 (Yupik) platform devices."
+	depends on ARCH_YUPIK
+	select MACH_XIAOMI
+	help
+	  This adds support for Xiaomi SM7325 (Yupik) platform devices.
+
+config MACH_XIAOMI_TAOYAO
+	bool "Support for Xiaomi 12 Lite (taoyao) board"
+	depends on ARCH_YUPIK
+	select MACH_XIAOMI_SM7325
+	help
+	  This adds support for Xiaomi 12 Lite (taoyao) board.
+endmenu
