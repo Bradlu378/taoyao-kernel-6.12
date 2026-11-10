@@ -13,6 +13,12 @@
 struct sugov_tunables {
 	struct gov_attr_set	attr_set;
 	unsigned int		rate_limit_us;
+#ifdef CONFIG_CPU_FREQ_GOV_SCHEDUTIL_SPLIT_RATE_LIMITS
+	unsigned int		up_rate_limit_us;
+	unsigned int		down_rate_limit_us;
+	unsigned int		hispeed_freq;
+	unsigned int		hispeed_load;
+#endif
 };
 
 struct sugov_policy {
@@ -24,6 +30,10 @@ struct sugov_policy {
 	raw_spinlock_t		update_lock;
 	u64			last_freq_update_time;
 	s64			freq_update_delay_ns;
+#ifdef CONFIG_CPU_FREQ_GOV_SCHEDUTIL_SPLIT_RATE_LIMITS
+	s64			up_rate_delay_ns;
+	s64			down_rate_delay_ns;
+#endif
 	unsigned int		next_freq;
 	unsigned int		cached_raw_freq;
 
@@ -47,6 +57,7 @@ struct sugov_cpu {
 	bool			iowait_boost_pending;
 	unsigned int		iowait_boost;
 	u64			last_update;
+	u64			last_iowait;
 
 	unsigned long		util;
 	unsigned long		bw_min;
@@ -60,6 +71,46 @@ struct sugov_cpu {
 static DEFINE_PER_CPU(struct sugov_cpu, sugov_cpu);
 
 /************************ Governor internals ***********************/
+
+static void sugov_update_rate_limit_us(struct sugov_policy *sg_policy)
+{
+	/*
+	 * Cast rate_limit_us before multiplication to force 64-bit arithmetic.
+	 * Otherwise, on 32-bit platforms, both operands are converted to
+	 * 32-bit unsigned long and the multiplication may overflow.
+	 */
+	sg_policy->freq_update_delay_ns =
+		(s64)sg_policy->tunables->rate_limit_us * NSEC_PER_USEC;
+}
+
+#ifdef CONFIG_CPU_FREQ_GOV_SCHEDUTIL_SPLIT_RATE_LIMITS
+static void sugov_policy_set_rate_delays(struct sugov_policy *sg_policy)
+{
+	struct sugov_tunables *tunables = sg_policy->tunables;
+
+	sg_policy->up_rate_delay_ns =
+		(s64)tunables->up_rate_limit_us * NSEC_PER_USEC;
+	sg_policy->down_rate_delay_ns =
+		(s64)tunables->down_rate_limit_us * NSEC_PER_USEC;
+	sg_policy->freq_update_delay_ns = min(sg_policy->up_rate_delay_ns,
+					      sg_policy->down_rate_delay_ns);
+}
+#else
+static inline void sugov_policy_set_rate_delays(struct sugov_policy *sg_policy) { }
+#endif
+
+static void sugov_update_rate_limit_us_sync(struct sugov_policy *sg_policy)
+{
+	/*
+	 * Serialize with rate_limit_us_store() to prevent this path from using
+	 * a stale rate limit tunable value to set the limit for the given
+	 * policy.
+	 */
+	guard(mutex)(&sg_policy->tunables->attr_set.update_lock);
+
+	sugov_update_rate_limit_us(sg_policy);
+	sugov_policy_set_rate_delays(sg_policy);
+}
 
 static bool sugov_should_update_freq(struct sugov_policy *sg_policy, u64 time)
 {
@@ -105,6 +156,29 @@ static bool sugov_should_update_freq(struct sugov_policy *sg_policy, u64 time)
 	return delta_ns >= sg_policy->freq_update_delay_ns;
 }
 
+#ifdef CONFIG_CPU_FREQ_GOV_SCHEDUTIL_SPLIT_RATE_LIMITS
+/*
+ * Per-direction up_rate_limit_us / down_rate_limit_us sysfs tunables
+ * used by SM7325 vendor init and PowerHAL.
+ */
+static bool sugov_up_down_rate_limit(struct sugov_policy *sg_policy, u64 time,
+				     unsigned int next_freq)
+{
+	s64 delta_ns = time - sg_policy->last_freq_update_time;
+
+	if (next_freq > sg_policy->next_freq)
+		return delta_ns < sg_policy->up_rate_delay_ns;
+
+	return delta_ns < sg_policy->down_rate_delay_ns;
+}
+#else
+static inline bool sugov_up_down_rate_limit(struct sugov_policy *sg_policy,
+					    u64 time, unsigned int next_freq)
+{
+	return false;
+}
+#endif
+
 static bool sugov_update_next_freq(struct sugov_policy *sg_policy, u64 time,
 				   unsigned int next_freq)
 {
@@ -122,6 +196,14 @@ static bool sugov_update_next_freq(struct sugov_policy *sg_policy, u64 time,
 		    !cpufreq_driver_test_flags(CPUFREQ_NEED_UPDATE_LIMITS))
 			return false;
 	} else if (sg_policy->next_freq == next_freq) {
+		return false;
+	} else if (sugov_up_down_rate_limit(sg_policy, time, next_freq)) {
+		/*
+		 * Not taken yet: forget the raw frequency get_next_freq()
+		 * cached for it, or the next update would return the old
+		 * next_freq for the same utilization and never apply it.
+		 */
+		sg_policy->cached_raw_freq = 0;
 		return false;
 	}
 
@@ -202,6 +284,13 @@ static unsigned int get_next_freq(struct sugov_policy *sg_policy,
 	else
 		freq = map_util_freq(util, freq, max);
 
+#ifdef CONFIG_CPU_FREQ_GOV_SCHEDUTIL_SPLIT_RATE_LIMITS
+	if (sg_policy->tunables->hispeed_freq &&
+	    sg_policy->tunables->hispeed_load &&
+	    util * 100 >= max * sg_policy->tunables->hispeed_load)
+		freq = max(freq, sg_policy->tunables->hispeed_freq);
+#endif
+
 	if (freq == sg_policy->cached_raw_freq && !sg_policy->need_freq_update)
 		return sg_policy->next_freq;
 
@@ -258,8 +347,10 @@ static bool sugov_iowait_reset(struct sugov_cpu *sg_cpu, u64 time,
 	if (delta_ns <= TICK_NSEC)
 		return false;
 
-	sg_cpu->iowait_boost = set_iowait_boost ? IOWAIT_BOOST_MIN : 0;
+	sg_cpu->iowait_boost = set_iowait_boost ? max(IOWAIT_BOOST_MIN, 256U) : 0;
 	sg_cpu->iowait_boost_pending = set_iowait_boost;
+	if (set_iowait_boost)
+		sg_cpu->last_iowait = time;
 
 	return true;
 }
@@ -292,10 +383,16 @@ static void sugov_iowait_boost(struct sugov_cpu *sg_cpu, u64 time,
 	if (!set_iowait_boost)
 		return;
 
-	/* Ensure boost doubles only one time at each request */
-	if (sg_cpu->iowait_boost_pending)
+	/*
+	 * Ignore duplicate updates within the same wakeup (< 32 us), but allow
+	 * distinct flash I/O completions (~65 us) to keep ramping even while
+	 * sugov_should_update_freq() is rate-limiting policy transitions.
+	 */
+	if (sg_cpu->iowait_boost_pending &&
+	    time - sg_cpu->last_iowait < 32 * NSEC_PER_USEC)
 		return;
 	sg_cpu->iowait_boost_pending = true;
+	sg_cpu->last_iowait = time;
 
 	/* Double the boost at each request */
 	if (sg_cpu->iowait_boost) {
@@ -304,8 +401,8 @@ static void sugov_iowait_boost(struct sugov_cpu *sg_cpu, u64 time,
 		return;
 	}
 
-	/* First wakeup after IO: start with minimum boost */
-	sg_cpu->iowait_boost = IOWAIT_BOOST_MIN;
+	/* First wakeup after IO: start above minimum OPP floor */
+	sg_cpu->iowait_boost = max(IOWAIT_BOOST_MIN, 256U);
 }
 
 /**
@@ -337,15 +434,17 @@ static unsigned long sugov_iowait_apply(struct sugov_cpu *sg_cpu, u64 time,
 	if (sugov_iowait_reset(sg_cpu, time, false))
 		return 0;
 
-	if (!sg_cpu->iowait_boost_pending) {
+	if (!sg_cpu->iowait_boost_pending &&
+	    time - sg_cpu->last_iowait >= NSEC_PER_MSEC) {
 		/*
-		 * No boost pending; reduce the boost value.
+		 * No boost in the last 1 ms; reduce the boost value.
 		 */
 		sg_cpu->iowait_boost >>= 1;
 		if (sg_cpu->iowait_boost < IOWAIT_BOOST_MIN) {
 			sg_cpu->iowait_boost = 0;
 			return 0;
 		}
+		sg_cpu->last_iowait = time;
 	}
 
 	sg_cpu->iowait_boost_pending = false;
@@ -587,6 +686,194 @@ static inline struct sugov_tunables *to_sugov_tunables(struct gov_attr_set *attr
 	return container_of(attr_set, struct sugov_tunables, attr_set);
 }
 
+#ifdef CONFIG_CPU_FREQ_GOV_SCHEDUTIL_SPLIT_RATE_LIMITS
+static void sugov_set_rate_limits(struct gov_attr_set *attr_set,
+				  unsigned int up_us, unsigned int down_us)
+{
+	struct sugov_tunables *tunables = to_sugov_tunables(attr_set);
+	struct sugov_policy *sg_policy;
+
+	tunables->up_rate_limit_us = up_us;
+	tunables->down_rate_limit_us = down_us;
+	tunables->rate_limit_us = min(up_us, down_us);
+
+	list_for_each_entry(sg_policy, &attr_set->policy_list, tunables_hook)
+		sugov_policy_set_rate_delays(sg_policy);
+}
+
+static void sugov_rate_limit_us_stored(struct gov_attr_set *attr_set,
+				       unsigned int rate_limit_us)
+{
+	sugov_set_rate_limits(attr_set, rate_limit_us, rate_limit_us);
+}
+
+static ssize_t up_rate_limit_us_show(struct gov_attr_set *attr_set, char *buf)
+{
+	struct sugov_tunables *tunables = to_sugov_tunables(attr_set);
+
+	return sysfs_emit(buf, "%u\n", tunables->up_rate_limit_us);
+}
+
+static ssize_t up_rate_limit_us_store(struct gov_attr_set *attr_set,
+				      const char *buf, size_t count)
+{
+	struct sugov_tunables *tunables = to_sugov_tunables(attr_set);
+	unsigned int rate_limit_us;
+
+	if (kstrtouint(buf, 10, &rate_limit_us))
+		return -EINVAL;
+
+	sugov_set_rate_limits(attr_set, rate_limit_us,
+			      tunables->down_rate_limit_us);
+
+	return count;
+}
+
+static ssize_t down_rate_limit_us_show(struct gov_attr_set *attr_set, char *buf)
+{
+	struct sugov_tunables *tunables = to_sugov_tunables(attr_set);
+
+	return sysfs_emit(buf, "%u\n", tunables->down_rate_limit_us);
+}
+
+static ssize_t down_rate_limit_us_store(struct gov_attr_set *attr_set,
+					const char *buf, size_t count)
+{
+	struct sugov_tunables *tunables = to_sugov_tunables(attr_set);
+	unsigned int rate_limit_us;
+
+	if (kstrtouint(buf, 10, &rate_limit_us))
+		return -EINVAL;
+
+	sugov_set_rate_limits(attr_set, tunables->up_rate_limit_us,
+			      rate_limit_us);
+
+	return count;
+}
+
+static ssize_t hispeed_freq_show(struct gov_attr_set *attr_set, char *buf)
+{
+	struct sugov_tunables *tunables = to_sugov_tunables(attr_set);
+
+	return sysfs_emit(buf, "%u\n", tunables->hispeed_freq);
+}
+
+static ssize_t hispeed_freq_store(struct gov_attr_set *attr_set,
+				  const char *buf, size_t count)
+{
+	struct sugov_tunables *tunables = to_sugov_tunables(attr_set);
+	struct sugov_policy *sg_policy;
+	unsigned int freq;
+
+	if (kstrtouint(buf, 10, &freq))
+		return -EINVAL;
+
+	tunables->hispeed_freq = freq;
+	list_for_each_entry(sg_policy, &attr_set->policy_list, tunables_hook)
+		sg_policy->cached_raw_freq = 0;
+
+	return count;
+}
+
+static ssize_t hispeed_load_show(struct gov_attr_set *attr_set, char *buf)
+{
+	struct sugov_tunables *tunables = to_sugov_tunables(attr_set);
+
+	return sysfs_emit(buf, "%u\n", tunables->hispeed_load);
+}
+
+static ssize_t hispeed_load_store(struct gov_attr_set *attr_set,
+				  const char *buf, size_t count)
+{
+	struct sugov_tunables *tunables = to_sugov_tunables(attr_set);
+	struct sugov_policy *sg_policy;
+	unsigned int load;
+
+	if (kstrtouint(buf, 10, &load) || load > 100)
+		return -EINVAL;
+
+	tunables->hispeed_load = load;
+	list_for_each_entry(sg_policy, &attr_set->policy_list, tunables_hook)
+		sg_policy->cached_raw_freq = 0;
+
+	return count;
+}
+
+static struct governor_attr up_rate_limit_us = __ATTR_RW(up_rate_limit_us);
+static struct governor_attr down_rate_limit_us = __ATTR_RW(down_rate_limit_us);
+static struct governor_attr hispeed_freq = __ATTR_RW(hispeed_freq);
+static struct governor_attr hispeed_load = __ATTR_RW(hispeed_load);
+
+/* Preserve per-policy directional rate limits across CPU hotplug re-init. */
+struct sugov_rate_limits {
+	unsigned int	up_us;
+	unsigned int	down_us;
+	unsigned int	hispeed_freq;
+	unsigned int	hispeed_load;
+};
+
+static DEFINE_PER_CPU(struct sugov_rate_limits *, sugov_saved_rate_limits);
+
+/* Called with global_tunables_lock held, while @tunables is still alive */
+static void sugov_rate_limits_save(struct cpufreq_policy *policy,
+				   struct sugov_tunables *tunables)
+{
+	struct sugov_rate_limits *saved;
+	unsigned int cpu;
+
+	/* Global tunables do not belong to one policy */
+	if (!have_governor_per_policy())
+		return;
+
+	saved = per_cpu(sugov_saved_rate_limits, policy->cpu);
+	if (!saved) {
+		saved = kzalloc(sizeof(*saved), GFP_KERNEL);
+		if (!saved)
+			return;
+
+		for_each_cpu(cpu, policy->related_cpus)
+			per_cpu(sugov_saved_rate_limits, cpu) = saved;
+	}
+
+	saved->up_us = tunables->up_rate_limit_us;
+	saved->down_us = tunables->down_rate_limit_us;
+	saved->hispeed_freq = tunables->hispeed_freq;
+	saved->hispeed_load = tunables->hispeed_load;
+}
+
+/* Called with global_tunables_lock held, after rate_limit_us got its default */
+static void sugov_rate_limits_init(struct cpufreq_policy *policy,
+				   struct sugov_tunables *tunables)
+{
+	struct sugov_rate_limits *saved;
+
+	tunables->up_rate_limit_us = tunables->rate_limit_us;
+	tunables->down_rate_limit_us = max(tunables->rate_limit_us, 10000U);
+	tunables->hispeed_freq = 0;
+	tunables->hispeed_load = 90;
+
+	if (!have_governor_per_policy())
+		return;
+
+	saved = per_cpu(sugov_saved_rate_limits, policy->cpu);
+	if (!saved)
+		return;
+
+	tunables->up_rate_limit_us = saved->up_us;
+	tunables->down_rate_limit_us = saved->down_us;
+	tunables->rate_limit_us = min(saved->up_us, saved->down_us);
+	tunables->hispeed_freq = saved->hispeed_freq;
+	tunables->hispeed_load = saved->hispeed_load;
+}
+#else
+static inline void sugov_rate_limit_us_stored(struct gov_attr_set *attr_set,
+					      unsigned int rate_limit_us) { }
+static inline void sugov_rate_limits_save(struct cpufreq_policy *policy,
+					  struct sugov_tunables *tunables) { }
+static inline void sugov_rate_limits_init(struct cpufreq_policy *policy,
+					  struct sugov_tunables *tunables) { }
+#endif
+
 static ssize_t rate_limit_us_show(struct gov_attr_set *attr_set, char *buf)
 {
 	struct sugov_tunables *tunables = to_sugov_tunables(attr_set);
@@ -607,7 +894,9 @@ rate_limit_us_store(struct gov_attr_set *attr_set, const char *buf, size_t count
 	tunables->rate_limit_us = rate_limit_us;
 
 	list_for_each_entry(sg_policy, &attr_set->policy_list, tunables_hook)
-		sg_policy->freq_update_delay_ns = rate_limit_us * NSEC_PER_USEC;
+		sugov_update_rate_limit_us(sg_policy);
+
+	sugov_rate_limit_us_stored(attr_set, rate_limit_us);
 
 	return count;
 }
@@ -616,6 +905,12 @@ static struct governor_attr rate_limit_us = __ATTR_RW(rate_limit_us);
 
 static struct attribute *sugov_attrs[] = {
 	&rate_limit_us.attr,
+#ifdef CONFIG_CPU_FREQ_GOV_SCHEDUTIL_SPLIT_RATE_LIMITS
+	&up_rate_limit_us.attr,
+	&down_rate_limit_us.attr,
+	&hispeed_freq.attr,
+	&hispeed_load.attr,
+#endif
 	NULL
 };
 ATTRIBUTE_GROUPS(sugov);
@@ -804,6 +1099,7 @@ static int sugov_init(struct cpufreq_policy *policy)
 	}
 
 	tunables->rate_limit_us = cpufreq_policy_transition_delay_us(policy);
+	sugov_rate_limits_init(policy, tunables);
 
 	policy->governor_data = sg_policy;
 	sg_policy->tunables = tunables;
@@ -846,6 +1142,9 @@ static void sugov_exit(struct cpufreq_policy *policy)
 
 	mutex_lock(&global_tunables_lock);
 
+	/* Before the put: the last put frees the tunables */
+	sugov_rate_limits_save(policy, tunables);
+
 	count = gov_attr_set_put(&tunables->attr_set, &sg_policy->tunables_hook);
 	policy->governor_data = NULL;
 	if (!count)
@@ -866,7 +1165,7 @@ static int sugov_start(struct cpufreq_policy *policy)
 	void (*uu)(struct update_util_data *data, u64 time, unsigned int flags);
 	unsigned int cpu;
 
-	sg_policy->freq_update_delay_ns	= sg_policy->tunables->rate_limit_us * NSEC_PER_USEC;
+	sugov_update_rate_limit_us_sync(sg_policy);
 	sg_policy->last_freq_update_time	= 0;
 	sg_policy->next_freq			= 0;
 	sg_policy->work_in_progress		= false;
@@ -888,8 +1187,19 @@ static int sugov_start(struct cpufreq_policy *policy)
 		memset(sg_cpu, 0, sizeof(*sg_cpu));
 		sg_cpu->cpu = cpu;
 		sg_cpu->sg_policy = sg_policy;
+	}
+
+	/*
+	 * Publish the hooks only after all per-CPU data is initialized, so a
+	 * shared policy's sugov_update_shared() never reads an uninitialized
+	 * sibling sugov_cpu.
+	 */
+	for_each_cpu(cpu, policy->cpus) {
+		struct sugov_cpu *sg_cpu = &per_cpu(sugov_cpu, cpu);
+
 		cpufreq_add_update_util_hook(cpu, &sg_cpu->update_util, uu);
 	}
+
 	return 0;
 }
 

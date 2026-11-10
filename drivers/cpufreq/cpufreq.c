@@ -780,7 +780,34 @@ static ssize_t store_##file_name					\
 }
 
 store_one(scaling_min_freq, min);
-store_one(scaling_max_freq, max);
+
+/*
+ * Round user/PowerHAL max frequency caps up to the next OPP entry so
+ * legacy SM7325 OPP values resolve to the intended ceiling under RELATION_H.
+ */
+static ssize_t store_scaling_max_freq(struct cpufreq_policy *policy,
+				      const char *buf, size_t count)
+{
+	struct cpufreq_frequency_table *pos;
+	unsigned int up = UINT_MAX;
+	unsigned long val;
+	int ret;
+
+	ret = kstrtoul(buf, 0, &val);
+	if (ret)
+		return ret;
+
+	if (IS_ENABLED(CONFIG_CPU_FREQ_ROUND_UP_MAX_CAP) && policy->freq_table) {
+		cpufreq_for_each_valid_entry(pos, policy->freq_table)
+			if (pos->frequency >= val && pos->frequency < up)
+				up = pos->frequency;
+		if (up != UINT_MAX)
+			val = up;
+	}
+
+	ret = freq_qos_update_request(policy->max_freq_req, val);
+	return ret >= 0 ? count : ret;
+}
 
 /*
  * show_cpuinfo_cur_freq - current CPU frequency as detected by hardware
