@@ -2,6 +2,12 @@
 config ARM_PSCI_FW
 	bool
 
+config ARM_PSCI_S2IDLE_ONLY
+	def_bool MACH_XIAOMI_TAOYAO
+
+config ARM_PSCI_RESET2_PANIC_FALLBACK
+	def_bool MACH_XIAOMI_TAOYAO
+
 config ARM_PSCI_CHECKER
 	bool "ARM PSCI checker"
 	depends on ARM_PSCI_FW && HOTPLUG_CPU && CPU_IDLE && !TORTURE_TEST

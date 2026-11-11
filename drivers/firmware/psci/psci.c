@@ -13,6 +13,7 @@
 #include <linux/errno.h>
 #include <linux/linkage.h>
 #include <linux/of.h>
+#include <linux/panic.h>
 #include <linux/pm.h>
 #include <linux/printk.h>
 #include <linux/psci.h>
@@ -330,11 +331,19 @@ static int psci_sys_reset(struct notifier_block *nb, unsigned long action,
 		 */
 		u32 reset_type = 0;
 		u64 cookie = 0;
+		unsigned long ret;
 
 		trace_android_rvh_psci_system_reset2(&reset_type, &cookie);
 
-		invoke_psci_fn(PSCI_FN_NATIVE(1_1, SYSTEM_RESET2), reset_type,
-			       cookie, 0);
+		ret = invoke_psci_fn(PSCI_FN_NATIVE(1_1, SYSTEM_RESET2),
+				     reset_type, cookie, 0);
+		/* Fall back to architectural cold reset if SYSTEM_RESET2 warm reset returns. */
+		if (IS_ENABLED(CONFIG_ARM_PSCI_RESET2_PANIC_FALLBACK) &&
+		    atomic_read(&panic_cpu) != PANIC_CPU_INVALID) {
+			pr_emerg("SYSTEM_RESET2 returned %d, trying SYSTEM_RESET\n",
+				 (int)ret);
+			invoke_psci_fn(PSCI_0_2_FN_SYSTEM_RESET, 0, 0, 0);
+		}
 	} else {
 		invoke_psci_fn(PSCI_0_2_FN_SYSTEM_RESET, 0, 0, 0);
 	}
@@ -550,6 +559,15 @@ static void __init psci_init_system_suspend(void)
 
 	if (!IS_ENABLED(CONFIG_SUSPEND))
 		return;
+
+	/*
+	 * SM7325 reaches AOSS sleep / CX collapse via s2idle; omit PSCI
+	 * SYSTEM_SUSPEND so userspace post-boot scripts cannot force broken S3.
+	 */
+	if (IS_ENABLED(CONFIG_ARM_PSCI_S2IDLE_ONLY)) {
+		pr_info("SYSTEM_SUSPEND not used, suspend to idle only\n");
+		return;
+	}
 
 	ret = psci_features(PSCI_FN_NATIVE(1_0, SYSTEM_SUSPEND));
 
