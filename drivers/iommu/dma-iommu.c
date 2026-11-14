@@ -27,6 +27,7 @@
 #include <linux/of_iommu.h>
 #include <linux/pci.h>
 #include <linux/pci-p2pdma.h>
+#include <linux/qcom-dma-mapping.h>
 #include <linux/scatterlist.h>
 #include <linux/spinlock.h>
 #include <linux/swiotlb.h>
@@ -735,6 +736,15 @@ done_unlock:
 	return ret;
 }
 
+static inline bool iommu_dma_is_coherent(struct device *dev, unsigned long attrs)
+{
+	if (attrs & DMA_ATTR_FORCE_COHERENT)
+		return true;
+	if (attrs & DMA_ATTR_FORCE_NON_COHERENT)
+		return false;
+	return dev_is_dma_coherent(dev);
+}
+
 /**
  * dma_info_to_prot - Translate DMA API directions and attributes to IOMMU API
  *                    page flags.
@@ -747,10 +757,23 @@ done_unlock:
 static int dma_info_to_prot(enum dma_data_direction dir, bool coherent,
 		     unsigned long attrs)
 {
-	int prot = coherent ? IOMMU_CACHE : 0;
+	int prot;
+
+	if (attrs & DMA_ATTR_FORCE_COHERENT)
+		coherent = true;
+	else if (attrs & DMA_ATTR_FORCE_NON_COHERENT)
+		coherent = false;
+
+	prot = coherent ? IOMMU_CACHE : 0;
 
 	if (attrs & DMA_ATTR_PRIVILEGED)
 		prot |= IOMMU_PRIV;
+
+	if (attrs & DMA_ATTR_SYS_CACHE)
+		prot |= IOMMU_SYS_CACHE;
+
+	if (attrs & DMA_ATTR_SYS_CACHE_NWA)
+		prot |= IOMMU_SYS_CACHE_NWA;
 
 	trace_android_rvh_iommu_dma_info_to_prot(attrs, &prot);
 
@@ -1232,7 +1255,7 @@ dma_addr_t iommu_dma_map_page(struct device *dev, struct page *page,
 	      unsigned long attrs)
 {
 	phys_addr_t phys = page_to_phys(page) + offset;
-	bool coherent = dev_is_dma_coherent(dev);
+	bool coherent = iommu_dma_is_coherent(dev, attrs);
 	int prot = dma_info_to_prot(dir, coherent, attrs);
 	struct iommu_domain *domain = iommu_get_dma_domain(dev);
 	struct iommu_dma_cookie *cookie = domain->iova_cookie;
@@ -1271,7 +1294,8 @@ void iommu_dma_unmap_page(struct device *dev, dma_addr_t dma_handle,
 	if (WARN_ON(!phys))
 		return;
 
-	if (!(attrs & DMA_ATTR_SKIP_CPU_SYNC) && !dev_is_dma_coherent(dev)) {
+	if (!(attrs & DMA_ATTR_SKIP_CPU_SYNC) &&
+	    !iommu_dma_is_coherent(dev, attrs)) {
 		arch_sync_dma_for_cpu(phys, size, dir);
 		arch_sync_dma_flush();
 	}
@@ -1423,7 +1447,8 @@ int iommu_dma_map_sg(struct device *dev, struct scatterlist *sg, int nents,
 	struct iommu_dma_cookie *cookie = domain->iova_cookie;
 	struct iova_domain *iovad = &cookie->iovad;
 	struct scatterlist *s, *prev = NULL;
-	int prot = dma_info_to_prot(dir, dev_is_dma_coherent(dev), attrs);
+	bool coherent = iommu_dma_is_coherent(dev, attrs);
+	int prot = dma_info_to_prot(dir, coherent, attrs);
 	struct pci_p2pdma_map_state p2pdma_state = {};
 	dma_addr_t iova;
 	size_t iova_len = 0;
@@ -1440,7 +1465,7 @@ int iommu_dma_map_sg(struct device *dev, struct scatterlist *sg, int nents,
 	if (dev_use_sg_swiotlb(dev, sg, nents, dir))
 		return iommu_dma_map_sg_swiotlb(dev, sg, nents, dir, attrs);
 
-	if (!(attrs & DMA_ATTR_SKIP_CPU_SYNC))
+	if (!coherent && !(attrs & DMA_ATTR_SKIP_CPU_SYNC))
 		iommu_dma_sync_sg_for_device(dev, sg, nents, dir);
 
 	/*
@@ -1549,7 +1574,8 @@ void iommu_dma_unmap_sg(struct device *dev, struct scatterlist *sg, int nents,
 		return;
 	}
 
-	if (!(attrs & DMA_ATTR_SKIP_CPU_SYNC))
+	if (!iommu_dma_is_coherent(dev, attrs) &&
+	    !(attrs & DMA_ATTR_SKIP_CPU_SYNC))
 		iommu_dma_sync_sg_for_cpu(dev, sg, nents, dir);
 
 	/*
