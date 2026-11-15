@@ -315,6 +315,9 @@ struct geni_se {
 
 u32 geni_se_get_qup_hw_version(struct geni_se *se);
 
+/* QUP wrapper of a serial engine device (normally its parent) */
+struct device *geni_se_wrapper_dev(struct device *dev);
+
 /**
  * geni_se_read_proto() - Read the protocol configured for a serial engine
  * @se:		Pointer to the concerned serial engine.
@@ -531,5 +534,10 @@ void geni_icc_set_tag(struct geni_se *se, u32 tag);
 int geni_icc_enable(struct geni_se *se);
 
 int geni_icc_disable(struct geni_se *se);
+#else
+static inline struct device *geni_se_wrapper_dev(struct device *dev)
+{
+	return dev ? dev->parent : NULL;
+}
 #endif
 #endif

@@ -891,6 +891,76 @@ int geni_icc_disable(struct geni_se *se)
 }
 EXPORT_SYMBOL_GPL(geni_icc_disable);
 
+/**
+ * geni_se_wrapper_dev() - Get the QUP wrapper device of a serial engine
+ * @dev:	Device of the serial engine
+ *
+ * The serial engines are child nodes of their QUP wrapper in the
+ * devicetree. Normally the wrapper is also the parent device, but on taoyao
+ * the serial engines are registered under the parent of the wrapper (see
+ * geni_se_populate()), so the wrapper is found from the parent node. It
+ * created the serial engine devices and outlives them.
+ *
+ * Return: the wrapper device (dev->parent when it cannot be found).
+ */
+struct device *geni_se_wrapper_dev(struct device *dev)
+{
+	struct platform_device *pdev = NULL;
+	struct device_node *np;
+
+	np = of_get_parent(dev->of_node);
+	if (np) {
+		pdev = of_find_device_by_node(np);
+		of_node_put(np);
+	}
+
+	if (!pdev)
+		return dev->parent;
+
+	put_device(&pdev->dev);
+
+	return &pdev->dev;
+}
+EXPORT_SYMBOL_GPL(geni_se_wrapper_dev);
+
+#ifdef CONFIG_QCOM_GENI_SE_PARENT_BUS_POPULATE
+static void geni_se_depopulate(void *data)
+{
+	struct device *dev = data;
+	struct device_node *child;
+
+	for_each_child_of_node(dev->of_node, child) {
+		struct platform_device *pdev = of_find_device_by_node(child);
+
+		if (!pdev)
+			continue;
+
+		of_platform_device_destroy(&pdev->dev, NULL);
+		put_device(&pdev->dev);
+	}
+
+	/* as of_platform_depopulate(): of_platform_populate() set it */
+	of_node_clear_flag(dev->of_node, OF_POPULATED_BUS);
+}
+
+/*
+ * Populate QUP serial engine child devices directly under the parent /soc bus
+ * to preserve msm-5.4 /sys/devices/platform/soc/<se>.* sysfs topology.
+ */
+static int geni_se_populate(struct device *dev)
+{
+	int ret;
+
+	ret = of_platform_populate(dev->of_node, NULL, NULL, dev->parent);
+	if (ret) {
+		geni_se_depopulate(dev);
+		return ret;
+	}
+
+	return devm_add_action_or_reset(dev, geni_se_depopulate, dev);
+}
+#endif
+
 static int geni_se_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -940,7 +1010,11 @@ static int geni_se_probe(struct platform_device *pdev)
 
 	dev_set_drvdata(dev, wrapper);
 	dev_dbg(dev, "GENI SE Driver probed\n");
+#ifdef CONFIG_QCOM_GENI_SE_PARENT_BUS_POPULATE
+	return geni_se_populate(dev);
+#else
 	return devm_of_platform_populate(dev);
+#endif
 }
 
 static const char * const qup_clks[] = {
