@@ -1084,7 +1084,7 @@ static int spi_geni_probe(struct platform_device *pdev)
 	mas->irq = irq;
 	mas->dev = dev;
 	mas->se.dev = dev;
-	mas->se.wrapper = dev_get_drvdata(dev->parent);
+	mas->se.wrapper = dev_get_drvdata(geni_se_wrapper_dev(dev));
 	mas->se.base = base;
 	mas->se.clk = clk;
 
@@ -1108,7 +1108,7 @@ static int spi_geni_probe(struct platform_device *pdev)
 	spi->prepare_message = spi_geni_prepare_message;
 	spi->transfer_one = spi_geni_transfer_one;
 	spi->can_dma = geni_can_dma;
-	spi->dma_map_dev = dev->parent;
+	spi->dma_map_dev = geni_se_wrapper_dev(dev);
 	spi->auto_runtime_pm = true;
 	spi->handle_err = spi_geni_handle_err;
 	spi->use_gpio_descriptors = true;
@@ -1132,6 +1132,8 @@ static int spi_geni_probe(struct platform_device *pdev)
 
 	if (device_property_read_bool(&pdev->dev, "spi-slave"))
 		spi->target = true;
+	if (device_property_read_bool(&pdev->dev, "qcom,rt"))
+		spi->rt = true;
 
 	/* Set the bus quota to a reasonable value for register access */
 	mas->se.icc_paths[GENI_TO_CORE].avg_bw = Bps_to_icc(CORE_2X_50_MHZ);
