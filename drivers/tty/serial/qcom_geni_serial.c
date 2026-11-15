@@ -1680,7 +1680,7 @@ static int qcom_geni_serial_probe(struct platform_device *pdev)
 	uport->dev = &pdev->dev;
 	port->dev_data = data;
 	port->se.dev = &pdev->dev;
-	port->se.wrapper = dev_get_drvdata(pdev->dev.parent);
+	port->se.wrapper = dev_get_drvdata(geni_se_wrapper_dev(&pdev->dev));
 	port->se.clk = devm_clk_get(&pdev->dev, "se");
 	if (IS_ERR(port->se.clk)) {
 		ret = PTR_ERR(port->se.clk);
