@@ -45,4 +45,7 @@ config SPMI_MTK_PMIF
 	  This is required for communicating with Mediatek PMICs and
 	  other devices that have the SPMI interface.
 
+config SPMI_LEGACY_BUS_PREFIX
+	def_bool MACH_XIAOMI_TAOYAO
+
 endif

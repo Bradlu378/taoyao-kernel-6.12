@@ -64,7 +64,11 @@ int spmi_device_add(struct spmi_device *sdev)
 	struct spmi_controller *ctrl = sdev->ctrl;
 	int err;
 
-	dev_set_name(&sdev->dev, "%d-%02x", ctrl->nr, sdev->usid);
+	/* Preserve legacy msm-5.4 "spmi<bus>-<usid>" device naming when enabled. */
+	if (IS_ENABLED(CONFIG_SPMI_LEGACY_BUS_PREFIX))
+		dev_set_name(&sdev->dev, "spmi%d-%02x", ctrl->nr, sdev->usid);
+	else
+		dev_set_name(&sdev->dev, "%d-%02x", ctrl->nr, sdev->usid);
 
 	err = device_add(&sdev->dev);
 	if (err < 0) {
