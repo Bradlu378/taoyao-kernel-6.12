@@ -79,6 +79,7 @@ enum geni_i2c_err_code {
 
 struct geni_i2c_dev {
 	struct geni_se se;
+	struct device *wrapper_dev;	/* QUP wrapper: DMA mapping device */
 	u32 tx_wm;
 	int irq;
 	int err;
@@ -502,12 +503,12 @@ static void geni_i2c_gpi_unmap(struct geni_i2c_dev *gi2c, struct i2c_msg *msg,
 			       void *rx_buf, dma_addr_t rx_addr)
 {
 	if (tx_buf) {
-		dma_unmap_single(gi2c->se.dev->parent, tx_addr, msg->len, DMA_TO_DEVICE);
+		dma_unmap_single(gi2c->wrapper_dev, tx_addr, msg->len, DMA_TO_DEVICE);
 		i2c_put_dma_safe_msg_buf(tx_buf, msg, !gi2c->err);
 	}
 
 	if (rx_buf) {
-		dma_unmap_single(gi2c->se.dev->parent, rx_addr, msg->len, DMA_FROM_DEVICE);
+		dma_unmap_single(gi2c->wrapper_dev, rx_addr, msg->len, DMA_FROM_DEVICE);
 		i2c_put_dma_safe_msg_buf(rx_buf, msg, !gi2c->err);
 	}
 }
@@ -536,8 +537,8 @@ static int geni_i2c_gpi(struct geni_i2c_dev *gi2c, struct i2c_msg *msg,
 	else
 		map_dirn = DMA_FROM_DEVICE;
 
-	addr = dma_map_single(gi2c->se.dev->parent, dma_buf, msg->len, map_dirn);
-	if (dma_mapping_error(gi2c->se.dev->parent, addr)) {
+	addr = dma_map_single(gi2c->wrapper_dev, dma_buf, msg->len, map_dirn);
+	if (dma_mapping_error(gi2c->wrapper_dev, addr)) {
 		i2c_put_dma_safe_msg_buf(dma_buf, msg, false);
 		return -ENOMEM;
 	}
@@ -578,7 +579,7 @@ static int geni_i2c_gpi(struct geni_i2c_dev *gi2c, struct i2c_msg *msg,
 	return 0;
 
 err_config:
-	dma_unmap_single(gi2c->se.dev->parent, addr, msg->len, map_dirn);
+	dma_unmap_single(gi2c->wrapper_dev, addr, msg->len, map_dirn);
 	i2c_put_dma_safe_msg_buf(dma_buf, msg, false);
 	return ret;
 }
@@ -777,7 +778,8 @@ static int geni_i2c_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	gi2c->se.dev = dev;
-	gi2c->se.wrapper = dev_get_drvdata(dev->parent);
+	gi2c->wrapper_dev = geni_se_wrapper_dev(dev);
+	gi2c->se.wrapper = dev_get_drvdata(gi2c->wrapper_dev);
 	gi2c->se.base = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(gi2c->se.base))
 		return PTR_ERR(gi2c->se.base);
