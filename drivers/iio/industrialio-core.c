@@ -21,6 +21,7 @@
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/of.h>
 #include <linux/poll.h>
 #include <linux/property.h>
 #include <linux/sched.h>
@@ -1644,6 +1645,30 @@ const struct device_type iio_device_type = {
 	.release = iio_dev_release,
 };
 
+/*
+ * A device whose parent has a device tree alias "iio<N>" becomes iio:device<N>; the others take
+ * the lowest free number above the highest such alias. With modules the probe order, and so the
+ * numbering, is not stable, but the Android vendor policy for some boards labels sysfs files by
+ * the iio:device<N> path their kernel used to give (e.g. us_prox.0/iio:device1 on Xiaomi taoyao).
+ */
+static int iio_device_alloc_id(struct device *parent)
+{
+	struct device_node *np = parent ? dev_of_node(parent) : NULL;
+	int alias, id;
+
+	if (np) {
+		alias = of_alias_get_id(np, "iio");
+		if (alias >= 0) {
+			id = ida_alloc_range(&iio_ida, alias, alias, GFP_KERNEL);
+			if (id >= 0)
+				return id;
+			dev_warn(parent, "iio%d is taken, numbering the device dynamically\n", alias);
+		}
+	}
+
+	return ida_alloc_min(&iio_ida, max(of_alias_get_highest_id("iio") + 1, 0), GFP_KERNEL);
+}
+
 /**
  * iio_device_alloc() - allocate an iio_dev from a driver
  * @parent:		Parent device.
@@ -1680,7 +1705,7 @@ struct iio_dev *iio_device_alloc(struct device *parent, int sizeof_priv)
 
 	INIT_LIST_HEAD(&iio_dev_opaque->channel_attr_list);
 
-	iio_dev_opaque->id = ida_alloc(&iio_ida, GFP_KERNEL);
+	iio_dev_opaque->id = iio_device_alloc_id(parent);
 	if (iio_dev_opaque->id < 0) {
 		/* cannot use a dev_err as the name isn't available */
 		pr_err("failed to get device id\n");
