@@ -270,6 +270,16 @@ config QCOM_SYSMON
 	  Say y here if your system runs firmware on any other subsystems, e.g.
 	  modem or DSP.
 
+config QCOM_MSM_SUBSYS
+	tristate "Qualcomm msm_subsys interface for remote processors"
+	depends on OF && QCOM_RPROC_COMMON
+	help
+	  Vendor services built for the msm_subsys driver start the modem and
+	  hold the DSPs by opening /dev/subsys_<name>, find them and poll their
+	  state in /sys/bus/msm_subsys, and set their restart level there.
+	  This driver gives that interface to the remote processors listed in
+	  the device tree.
+
 config QCOM_WCNSS_PIL
 	tristate "Qualcomm WCNSS Peripheral Image Loader"
 	depends on OF && ARCH_QCOM
@@ -377,6 +387,40 @@ config XLNX_R5_REMOTEPROC
 
 	  It's safe to say N if not interested in using RPU r5f cores.
 
+config QCOM_SYSMON_QUIET_LEGACY_RETRY
+	def_bool MACH_XIAOMI_TAOYAO
+
+config QCOM_MSM_SUBSYS_WPSS_PARENT_WAKEUP
+	def_bool MACH_XIAOMI_TAOYAO
+
 endif # REMOTEPROC
+
+config RPROC_SYSMON_NOTIF_TIMEOUT
+	int "Sysmon notifications timeout in ms"
+	default 10000
+	help
+	  The amount of time, in milliseconds, that should elapse between
+	  the start and end of sysmon notifications, before a warning
+	  is emitted.
+
+config RPROC_SYSMON_SHUTDOWN_NOTIF_TIMEOUT
+	int "Sysmon notifications timeout in ms"
+	default 10000
+	help
+	  This is a debug feature where a kernel panic is triggered when
+	  there is no acknowledgment there from the subsystem shutdown
+	  request.
+
+	  The amount of time, in milliseconds, that should elapse between
+	  the start and end of sysmon notifications, before a warning
+	  is emitted.
+
+config RPROC_SSR_NOTIF_TIMEOUT
+	int "SSR notifier timeout in ms"
+	default 10000
+	help
+	  The amount of time, in milliseconds, that should elapse between
+	  the start and end of SSR notifications through the subsystem
+	  notifier, before a warning is emitted.
 
 endmenu
