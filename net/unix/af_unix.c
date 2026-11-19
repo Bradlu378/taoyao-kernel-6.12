@@ -1992,6 +1992,7 @@ static int unix_dgram_sendmsg(struct socket *sock, struct msghdr *msg,
 	struct unix_sock *u = unix_sk(sk);
 	struct scm_cookie scm;
 	struct sk_buff *skb;
+	bool need_other_put = false;
 	int data_len = 0;
 	int sk_locked;
 	long timeo;
@@ -2021,7 +2022,12 @@ static int unix_dgram_sendmsg(struct socket *sock, struct msghdr *msg,
 	} else {
 		sunaddr = NULL;
 		err = -ENOTCONN;
-		other = unix_peer_get(sk);
+		if (sk->sk_type == SOCK_SEQPACKET) {
+			other = unix_peer(sk);
+		} else {
+			other = unix_peer_get(sk);
+			need_other_put = true;
+		}
 		if (!other)
 			goto out;
 	}
@@ -2079,6 +2085,7 @@ restart:
 			other = NULL;
 			goto out_free;
 		}
+		need_other_put = true;
 	}
 
 	if (sk_filter(other, skb) < 0) {
@@ -2100,31 +2107,37 @@ restart_locked:
 		 *	datagram error
 		 */
 		unix_state_unlock(other);
-		sock_put(other);
+		if (need_other_put) {
+			sock_put(other);
+			need_other_put = false;
+		}
 
-		if (!sk_locked)
-			unix_state_lock(sk);
-
-		err = 0;
 		if (sk->sk_type == SOCK_SEQPACKET) {
 			/* We are here only when racing with unix_release_sock()
 			 * is clearing @other. Never change state to TCP_CLOSE
 			 * unlike SOCK_DGRAM wants.
 			 */
-			unix_state_unlock(sk);
+			if (sk_locked)
+				unix_state_unlock(sk);
 			err = -EPIPE;
-		} else if (unix_peer(sk) == other) {
-			unix_peer(sk) = NULL;
-			unix_dgram_peer_wake_disconnect_wakeup(sk, other);
-
-			WRITE_ONCE(sk->sk_state, TCP_CLOSE);
-			unix_state_unlock(sk);
-
-			unix_dgram_disconnected(sk, other);
-			sock_put(other);
-			err = -ECONNREFUSED;
 		} else {
-			unix_state_unlock(sk);
+			if (!sk_locked)
+				unix_state_lock(sk);
+
+			err = 0;
+			if (unix_peer(sk) == other) {
+				unix_peer(sk) = NULL;
+				unix_dgram_peer_wake_disconnect_wakeup(sk, other);
+
+				WRITE_ONCE(sk->sk_state, TCP_CLOSE);
+				unix_state_unlock(sk);
+
+				unix_dgram_disconnected(sk, other);
+				sock_put(other);
+				err = -ECONNREFUSED;
+			} else {
+				unix_state_unlock(sk);
+			}
 		}
 
 		other = NULL;
@@ -2188,7 +2201,8 @@ restart_locked:
 	skb_queue_tail(&other->sk_receive_queue, skb);
 	unix_state_unlock(other);
 	READ_ONCE(other->sk_data_ready)(other);
-	sock_put(other);
+	if (need_other_put)
+		sock_put(other);
 	scm_destroy(&scm);
 	return len;
 
@@ -2199,7 +2213,7 @@ out_unlock:
 out_free:
 	kfree_skb(skb);
 out:
-	if (other)
+	if (other && need_other_put)
 		sock_put(other);
 	scm_destroy(&scm);
 	return err;
