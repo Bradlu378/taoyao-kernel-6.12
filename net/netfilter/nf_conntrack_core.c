@@ -2650,11 +2650,8 @@ int nf_conntrack_init_start(void)
 		nf_conntrack_htable_size
 			= (((nr_pages << PAGE_SHIFT) / 16384)
 			   / sizeof(struct hlist_head));
-		if (BITS_PER_LONG >= 64 &&
-		    nr_pages > (4 * (1024 * 1024 * 1024 / PAGE_SIZE)))
-			nf_conntrack_htable_size = 262144;
-		else if (nr_pages > (1024 * 1024 * 1024 / PAGE_SIZE))
-			nf_conntrack_htable_size = 65536;
+		if (nf_conntrack_htable_size > 16384)
+			nf_conntrack_htable_size = 16384;
 
 		if (nf_conntrack_htable_size < 1024)
 			nf_conntrack_htable_size = 1024;
@@ -2663,8 +2660,13 @@ int nf_conntrack_init_start(void)
 		 * twice (once for original direction, once for reply).
 		 * When a table size is given we use the old value of 8 to
 		 * avoid implicit reduction of the max entries setting.
+		 *
+		 * The table is capped at 16384 buckets above, so use the 5.4
+		 * default factor of four (65536 connections): a factor of one
+		 * would drop new flows at 16384 entries under hotspot or
+		 * peer-to-peer load.
 		 */
-		max_factor = 1;
+		max_factor = 4;
 	}
 
 	nf_conntrack_hash = nf_ct_alloc_hashtable(&nf_conntrack_htable_size, 1);
