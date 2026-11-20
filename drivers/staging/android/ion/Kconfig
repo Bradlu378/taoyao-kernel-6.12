@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-2.0
+menuconfig ION
+	tristate "Ion Memory Manager"
+	depends on HAS_DMA && MMU
+	select GENERIC_ALLOCATOR
+	select DMA_SHARED_BUFFER
+	help
+	  Choose this option to enable the ION Memory Manager,
+	  used by Android to efficiently allocate buffers
+	  from userspace that can be shared between drivers.
+	  If you're not using Android its probably safe to
+	  say N here.
+
+config ION_LEGACY_SYSFS_STATS
+	def_bool MACH_XIAOMI_TAOYAO
+	depends on ION
+
+source "drivers/staging/android/ion/heaps/Kconfig"
