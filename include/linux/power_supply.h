@@ -187,6 +187,13 @@ enum power_supply_property {
 	 */
 	POWER_SUPPLY_PROP_USBIF_VENDOR_ID,
 	POWER_SUPPLY_PROP_USBIF_PRODUCT_ID,
+	/*
+	 * Xiaomi extension of the 5.4 vendor kernels (int, enum
+	 * power_supply_quick_charge_type): the usb supply's quick_charge_type
+	 * node that the Xiaomi charging UI reads. Appended so that the numbers
+	 * of all the properties above stay as they are.
+	 */
+	POWER_SUPPLY_PROP_QUICK_CHARGE_TYPE,
 };
 
 enum power_supply_type {
@@ -216,6 +223,16 @@ enum power_supply_usb_type {
 	POWER_SUPPLY_USB_TYPE_PD_DRP,		/* PD Dual Role Port */
 	POWER_SUPPLY_USB_TYPE_PD_PPS,		/* PD Programmable Power Supply */
 	POWER_SUPPLY_USB_TYPE_APPLE_BRICK_ID,	/* Apple Charging Method */
+};
+
+/* Values for POWER_SUPPLY_PROP_QUICK_CHARGE_TYPE */
+enum power_supply_quick_charge_type {
+	QUICK_CHARGE_NORMAL = 0,		/* Charging Power <= 10W */
+	QUICK_CHARGE_FAST,			/* 10W < Charging Power <= 20W */
+	QUICK_CHARGE_FLASH,			/* 20W < Charging Power <= 30W */
+	QUICK_CHARGE_TURBE,			/* 30W < Charging Power <= 50W */
+	QUICK_CHARGE_SUPER,			/* Charging Power > 50W */
+	QUICK_CHARGE_MAX,
 };
 
 enum power_supply_charge_behaviour {
