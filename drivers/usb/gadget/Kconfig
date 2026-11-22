@@ -227,6 +227,12 @@ config USB_F_TCM
 config ANDROID_USB_F_ACC
 	bool
 
+config USB_F_CDEV
+	tristate
+
+config USB_F_GSI
+	tristate
+
 # this first set of drivers all depend on bulk-capable hardware.
 
 config USB_CONFIGFS
@@ -532,6 +538,31 @@ config ANDROID_USB_CONFIGFS_F_ACC
 	  specific control_requests to describe what they are and what
 	  userspace application should handle their traffic. This function
 	  enables the data exchange with usersapce.
+
+config USB_CONFIGFS_F_CDEV
+	tristate "USB Serial Character function"
+	select USB_F_CDEV
+	depends on USB_CONFIGFS
+	help
+	  The serial character function is a generic function driver that
+	  exposes a pair of bulk IN and OUT endpoints which are backed by
+	  a character device and mapped to its read/write routines. The
+	  function also supports a single interrupt IN endpoint for
+	  asynchronous notification to the host. This driver is typically
+	  used to support DUN/NMEA functions: configfs function cser.dun.0
+	  gives /dev/at_usb0, which port-bridge connects to the modem.
+
+config USB_CONFIGFS_F_GSI
+	tristate "USB GSI function"
+	select USB_F_GSI
+	depends on USB_CONFIGFS
+	depends on USB_DWC3_MSM
+	depends on !USB_F_RNDIS
+	help
+	 Generic function driver to support h/w acceleration to IPA
+	 over GSI. This driver provides USB RMNET/RNDIS/ECM/MBIM/DPL
+	 related functionalities using GSI hardware accelerated data
+	 path and control path.
 
 source "drivers/usb/gadget/legacy/Kconfig"
 
