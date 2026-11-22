@@ -189,4 +189,27 @@ config USB_DWC3_RTK
 	  or dual-role mode.
 	  Say 'Y' or 'M' if you have such device.
 
+config USB_DWC3_MSM
+	tristate "QTI MSM Platforms"
+	depends on ARCH_QCOM || COMPILE_TEST
+	help
+	  Applicable to QTI MSM Platforms with DesignWare Core
+	  USB3 IP.
+	  Driver supports host, device and dual-role modes of operation.
+	  Say 'Y' or 'M' if you have one such device.
+
+config USB_DWC3_MSM_DATA_ENABLED_ATTR
+	def_bool MACH_XIAOMI_TAOYAO
+
+config USB_DWC3_MI_GS_CMD_CHECK
+	bool "Reconnect when an MTP GET_DEVICE_STATUS does not finish (Xiaomi)"
+	depends on USB_DWC3_GADGET || USB_DWC3_DUAL_ROLE
+	help
+	  Xiaomi's msm-5.4 dwc3 restarts the USB connection when the status
+	  stage of a control request with bRequest 0x67 (the MTP class
+	  request GET_DEVICE_STATUS) has not completed one second after its
+	  SETUP, which recovers MTP sessions a host left stuck. With this
+	  option the gadget is disconnected and connected again in that case,
+	  so the host enumerates it once more.
+
 endif

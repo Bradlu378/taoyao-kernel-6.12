@@ -4081,6 +4081,9 @@ static void dwc3_gadget_disconnect_interrupt(struct dwc3 *dwc)
 	dwc3_gadget_dctl_write_safe(dwc, reg);
 
 	dwc->connected = false;
+#ifdef CONFIG_USB_DWC3_MI_GS_CMD_CHECK
+	WRITE_ONCE(dwc->gs_cmd_pending, false);
+#endif
 
 	dwc3_disconnect_gadget(dwc);
 
@@ -4698,6 +4701,46 @@ static void dwc_gadget_release(struct device *dev)
 	kfree(gadget);
 }
 
+#ifdef CONFIG_USB_DWC3_MI_GS_CMD_CHECK
+/*
+ * Xiaomi: a control transfer with bRequest 0x67 (the MTP class request
+ * GET_DEVICE_STATUS) whose status stage has not completed after 1 s means
+ * the MTP session is stuck: reconnect, so that the host enumerates the
+ * gadget again, as the msm-5.4 dwc3 did with DWC3_USB_RESTART_EVENT.
+ */
+static void dwc3_gs_cmd_work(struct work_struct *work)
+{
+	struct dwc3 *dwc = container_of(to_delayed_work(work), struct dwc3,
+					gs_cmd_work);
+
+	if (!READ_ONCE(dwc->gs_cmd_pending))
+		return;
+	WRITE_ONCE(dwc->gs_cmd_pending, false);
+
+	if (!dwc->gadget_driver || !dwc->connected)
+		return;
+
+	dev_warn(dwc->dev, "GET STATUS cmd not done in %u ms, reconnecting\n",
+		 DWC3_GS_CMD_TIMEOUT_MS);
+	usb_gadget_disconnect(dwc->gadget);
+	msleep(DWC3_GS_CMD_RECONNECT_MS);
+	if (!READ_ONCE(dwc->gs_cmd_off) && dwc->gadget_driver)
+		usb_gadget_connect(dwc->gadget);
+}
+
+/* No SETUP can arm the watchdog after this, so it cannot outlive the gadget */
+static void dwc3_gs_cmd_stop(struct dwc3 *dwc)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&dwc->lock, flags);
+	dwc->gs_cmd_off = true;
+	dwc->gs_cmd_pending = false;
+	spin_unlock_irqrestore(&dwc->lock, flags);
+	cancel_delayed_work_sync(&dwc->gs_cmd_work);
+}
+#endif
+
 /**
  * dwc3_gadget_init - initializes gadget related registers
  * @dwc: pointer to our controller context structure
@@ -4709,6 +4752,12 @@ int dwc3_gadget_init(struct dwc3 *dwc)
 	int ret;
 	int irq;
 	struct device *dev;
+
+#ifdef CONFIG_USB_DWC3_MI_GS_CMD_CHECK
+	INIT_DELAYED_WORK(&dwc->gs_cmd_work, dwc3_gs_cmd_work);
+	dwc->gs_cmd_pending = false;
+	dwc->gs_cmd_off = false;
+#endif
 
 	irq = dwc3_gadget_get_irq(dwc);
 	if (irq < 0) {
@@ -4835,6 +4884,10 @@ void dwc3_gadget_exit(struct dwc3 *dwc)
 {
 	if (!dwc->gadget)
 		return;
+
+#ifdef CONFIG_USB_DWC3_MI_GS_CMD_CHECK
+	dwc3_gs_cmd_stop(dwc);
+#endif
 
 	dwc3_enable_susphy(dwc, true);
 	usb_del_gadget(dwc->gadget);

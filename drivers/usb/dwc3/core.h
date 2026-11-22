@@ -45,6 +45,11 @@
 
 /* Global constants */
 #define DWC3_PULL_UP_TIMEOUT	500	/* ms */
+
+/* Xiaomi GET_DEVICE_STATUS watchdog (CONFIG_USB_DWC3_MI_GS_CMD_CHECK) */
+#define DWC3_GS_CMD_REQUEST		0x67	/* MTP GET_DEVICE_STATUS */
+#define DWC3_GS_CMD_TIMEOUT_MS		1000U
+#define DWC3_GS_CMD_RECONNECT_MS	100
 #define DWC3_BOUNCE_SIZE	1024	/* size of a superspeed bulk */
 #define DWC3_EP0_SETUP_SIZE	512
 #define DWC3_ENDPOINTS_NUM	32
@@ -1421,6 +1426,14 @@ struct dwc3 {
 	struct dentry		*debug_root;
 	u32			gsbuscfg0_reqinfo;
 	u32			wakeup_pending_funcs;
+
+#ifdef CONFIG_USB_DWC3_MI_GS_CMD_CHECK
+	/* Xiaomi: watchdog on the status stage of an MTP GET_DEVICE_STATUS */
+	struct delayed_work	gs_cmd_work;
+	bool			gs_cmd_pending;
+	/* set under @lock while the gadget goes away: SETUP no longer arms it */
+	bool			gs_cmd_off;
+#endif
 
 	ANDROID_KABI_RESERVE(1);
 	ANDROID_KABI_RESERVE(2);
