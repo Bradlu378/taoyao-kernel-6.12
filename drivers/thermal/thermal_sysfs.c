@@ -543,7 +543,7 @@ cur_state_store(struct device *dev, struct device_attribute *attr,
 		const char *buf, size_t count)
 {
 	struct thermal_cooling_device *cdev = to_cooling_device(dev);
-	unsigned long state;
+	unsigned long state, prev_state;
 	int result;
 
 	if (sscanf(buf, "%ld\n", &state) != 1)
@@ -558,9 +558,13 @@ cur_state_store(struct device *dev, struct device_attribute *attr,
 
 	mutex_lock(&cdev->lock);
 
-	result = cdev->ops->set_cur_state(cdev, state);
-	if (!result)
-		thermal_cooling_device_stats_update(cdev, state);
+	prev_state = cdev->sysfs_state;
+	cdev->sysfs_state = state;
+	result = __thermal_cdev_update(cdev);
+	if (result)
+		cdev->sysfs_state = prev_state;
+	else
+		cdev->updated = true;
 
 	mutex_unlock(&cdev->lock);
 	return result ? result : count;

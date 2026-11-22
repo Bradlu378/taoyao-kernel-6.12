@@ -499,4 +499,19 @@ config LOONGSON2_THERMAL
 	  is higher than the high temperature threshold or lower than the low
 	  temperature threshold, the interrupt will occur.
 
+config THERMAL_CPUFREQ_LEGACY_CDEV_NAME
+	def_bool MACH_XIAOMI_TAOYAO
+
+config THERMAL_OF_SHARED_SENSOR_ZONES
+	def_bool MACH_XIAOMI_TAOYAO
+
+config MI_THERMAL_LEGACY_DEFAULTS
+	def_bool MACH_XIAOMI_TAOYAO
+
+config MI_THERMAL_INTERFACE
+	tristate "Xiaomi thermal control interface"
+	depends on THERMAL && MACH_XIAOMI
+	help
+	  Support for Xiaomi thermal control interface.
+
 endif

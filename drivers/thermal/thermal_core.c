@@ -673,6 +673,12 @@ void thermal_zone_device_update(struct thermal_zone_device *tz,
 	if (thermal_zone_is_present(tz))
 		__thermal_zone_device_update(tz, event);
 	mutex_unlock(&tz->lock);
+
+	/*
+	 * msm-5.4 of-thermal: a sensor may have more than one zone, the
+	 * sensor driver reports to the first one (see thermal_of.c).
+	 */
+	thermal_of_zone_update_siblings(tz, event);
 }
 EXPORT_SYMBOL_GPL(thermal_zone_device_update);
 
@@ -760,6 +766,30 @@ struct thermal_zone_device *thermal_zone_get_by_id(int id)
  *				     binding, and unbinding.
  */
 
+/*
+ * msm-5.4 (CONFIG_QTI_THERMAL) cooling specs: THERMAL_MAX_LIMIT, i.e.
+ * THERMAL_NO_LIMIT - 1 (<dt-bindings/thermal/thermal_qti.h>), stands for
+ * the max_state of the cooling device and THERMAL_MAX_LIMIT - n for
+ * max_state - n, so that a trip can put a cooling device straight to (or
+ * near) its deepest state whatever its number of states. Qualcomm board
+ * devicetrees written for msm-5.4 (Xiaomi taoyao) use them. Other values
+ * are returned unchanged.
+ */
+#define THERMAL_QTI_MAX_LIMIT	((unsigned long)THERMAL_NO_LIMIT - 1)
+
+static unsigned long thermal_qti_cooling_state(struct thermal_cooling_device *cdev,
+					       unsigned long state)
+{
+	unsigned long max_state = cdev->max_state;
+
+	if (state > THERMAL_QTI_MAX_LIMIT ||
+	    max_state > THERMAL_QTI_MAX_LIMIT ||
+	    state < THERMAL_QTI_MAX_LIMIT - max_state)
+		return state;
+
+	return max_state - (THERMAL_QTI_MAX_LIMIT - state);
+}
+
 /**
  * thermal_bind_cdev_to_trip - bind a cooling device to a thermal zone
  * @tz:		pointer to struct thermal_zone_device
@@ -793,6 +823,11 @@ static int thermal_bind_cdev_to_trip(struct thermal_zone_device *tz,
 	} else {
 		upper_no_limit = false;
 	}
+
+	cool_spec->lower = thermal_qti_cooling_state(cdev, cool_spec->lower);
+	if (!upper_no_limit)
+		cool_spec->upper = thermal_qti_cooling_state(cdev,
+							     cool_spec->upper);
 
 	if (cool_spec->lower > cool_spec->upper || cool_spec->upper > cdev->max_state)
 		return -EINVAL;
@@ -1516,6 +1551,14 @@ thermal_zone_device_register_with_trips(const char *type,
 		governor = __find_governor(tz->tzp->governor_name);
 	else
 		governor = def_governor;
+
+#ifdef CONFIG_THERMAL_OF_SHARED_SENSOR_ZONES
+	if (!governor && def_governor) {
+		dev_warn(&tz->device, "governor %s not available, using %s\n",
+			 tz->tzp->governor_name, def_governor->name);
+		governor = def_governor;
+	}
+#endif
 
 	result = thermal_set_governor(tz, governor);
 	if (result) {

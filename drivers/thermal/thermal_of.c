@@ -90,6 +90,9 @@ static int thermal_of_populate_trip(struct device_node *np,
 	}
 
 	trip->flags = THERMAL_TRIP_FLAG_RW_TEMP;
+#ifdef CONFIG_THERMAL_OF_SHARED_SENSOR_ZONES
+	trip->flags |= THERMAL_TRIP_FLAG_RW_HYST;
+#endif
 	trace_android_vh_update_thermal_trip_flag(trip);
 
 	trip->priv = np;
@@ -243,6 +246,10 @@ static void thermal_of_parameters_init(struct device_node *np,
 
 	tzp->slope = coef[0];
 	tzp->offset = coef[1];
+
+#ifdef CONFIG_THERMAL_OF_SHARED_SENSOR_ZONES
+	of_property_read_string(np, "thermal-governor", &tzp->governor_name);
+#endif
 }
 
 static struct device_node *thermal_of_zone_get_by_name(struct thermal_zone_device *tz)
@@ -353,6 +360,310 @@ out:
 	return result;
 }
 
+#ifdef CONFIG_THERMAL_OF_SHARED_SENSOR_ZONES
+/*
+ * Allow secondary user_space "-usr" thermal zones to share a TSENS sensor
+ * alongside the primary kernel mitigation zone.
+ */
+#define THERMAL_OF_MAX_SIBLINGS	3
+
+struct thermal_of_window {
+	struct thermal_zone_device *tz;
+	int low;
+	int high;
+};
+
+struct thermal_of_group {
+	struct list_head node;
+	void *devdata;
+	struct thermal_zone_device *primary;
+	int (*set_trips)(struct thermal_zone_device *tz, int low, int high);
+	int (*change_mode)(struct thermal_zone_device *tz,
+			   enum thermal_device_mode mode);
+	/* protects siblings[] against thermal_of_zone_update_siblings() */
+	struct mutex members_lock;
+	unsigned int num_siblings;
+	struct thermal_zone_device *siblings[THERMAL_OF_MAX_SIBLINGS];
+	/* protects win[] and serializes the sensor's set_trips() */
+	struct mutex trips_lock;
+	struct thermal_of_window win[THERMAL_OF_MAX_SIBLINGS + 1];
+};
+
+static LIST_HEAD(thermal_of_groups);
+static DEFINE_SPINLOCK(thermal_of_groups_lock);
+
+/*
+ * The sensor data is what the zones of one sensor have in common (and what
+ * set_trips() of the sensor driver works on), so it is the lookup key.
+ * A group lives as long as its first zone is registered.
+ */
+static struct thermal_of_group *thermal_of_group_find(const void *devdata)
+{
+	struct thermal_of_group *grp, *found = NULL;
+
+	spin_lock(&thermal_of_groups_lock);
+	list_for_each_entry(grp, &thermal_of_groups, node) {
+		if (grp->devdata == devdata) {
+			found = grp;
+			break;
+		}
+	}
+	spin_unlock(&thermal_of_groups_lock);
+
+	return found;
+}
+
+/* Called with grp->trips_lock held. */
+static int thermal_of_group_program(struct thermal_of_group *grp,
+				    struct thermal_zone_device *tz)
+{
+	int low = -INT_MAX, high = INT_MAX;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(grp->win); i++) {
+		if (!grp->win[i].tz)
+			continue;
+		low = max(low, grp->win[i].low);
+		high = min(high, grp->win[i].high);
+	}
+
+	/*
+	 * The zones read the sensor one after the other, so the windows may
+	 * miss each other for a moment (low > high). The temperature is then
+	 * outside the programmed thresholds, the sensor interrupts at once and
+	 * every zone is evaluated again with one fresh reading each.
+	 */
+	return grp->set_trips(tz, low, high);
+}
+
+/* Called with grp->trips_lock held. */
+static struct thermal_of_window *thermal_of_group_window(struct thermal_of_group *grp,
+							 struct thermal_zone_device *tz)
+{
+	struct thermal_of_window *unused = NULL;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(grp->win); i++) {
+		if (grp->win[i].tz == tz)
+			return &grp->win[i];
+		if (!grp->win[i].tz && !unused)
+			unused = &grp->win[i];
+	}
+
+	if (unused)
+		unused->tz = tz;
+
+	return unused;
+}
+
+/* Drop the window of tz (disabled or going away). */
+static void thermal_of_group_forget(struct thermal_of_group *grp,
+				    struct thermal_zone_device *tz,
+				    bool reprogram)
+{
+	unsigned int i;
+
+	mutex_lock(&grp->trips_lock);
+	for (i = 0; i < ARRAY_SIZE(grp->win); i++) {
+		if (grp->win[i].tz != tz)
+			continue;
+
+		grp->win[i].tz = NULL;
+		if (reprogram && grp->set_trips)
+			thermal_of_group_program(grp, tz);
+		break;
+	}
+	mutex_unlock(&grp->trips_lock);
+}
+
+/* .set_trips of every zone of a sensor with several zones */
+static int thermal_of_group_set_trips(struct thermal_zone_device *tz,
+				      int low, int high)
+{
+	struct thermal_of_group *grp;
+	struct thermal_of_window *win;
+	int ret;
+
+	grp = thermal_of_group_find(thermal_zone_device_priv(tz));
+	if (!grp)
+		return -ENODEV;
+
+	mutex_lock(&grp->trips_lock);
+	win = thermal_of_group_window(grp, tz);
+	if (win) {
+		win->low = low;
+		win->high = high;
+	}
+	ret = thermal_of_group_program(grp, tz);
+	mutex_unlock(&grp->trips_lock);
+
+	return ret;
+}
+
+/* .change_mode of every zone of a sensor with several zones */
+static int thermal_of_group_change_mode(struct thermal_zone_device *tz,
+					enum thermal_device_mode mode)
+{
+	struct thermal_of_group *grp;
+	int ret;
+
+	grp = thermal_of_group_find(thermal_zone_device_priv(tz));
+	if (!grp)
+		return 0;
+
+	if (grp->change_mode) {
+		ret = grp->change_mode(tz, mode);
+		if (ret)
+			return ret;
+	}
+
+	if (mode == THERMAL_DEVICE_DISABLED) {
+		/*
+		 * A disabled zone is no longer evaluated, so its last window
+		 * must not narrow the thresholds of the others. The next
+		 * enable must program the window again (tz->lock is held).
+		 */
+		thermal_of_group_forget(grp, tz, true);
+		tz->prev_low_trip = -INT_MAX;
+		tz->prev_high_trip = INT_MAX;
+	}
+
+	return 0;
+}
+
+/*
+ * Called by thermal_zone_device_update() after it has evaluated tz: when
+ * tz is the first zone of a sensor with several zones, evaluate the other
+ * zones of the sensor too. The sensor driver reports to the first zone only.
+ */
+void thermal_of_zone_update_siblings(struct thermal_zone_device *tz,
+				     enum thermal_notify_event event)
+{
+	struct thermal_of_group *grp;
+	unsigned int i;
+
+	grp = thermal_of_group_find(thermal_zone_device_priv(tz));
+	if (!grp || READ_ONCE(grp->primary) != tz)
+		return;
+
+	mutex_lock(&grp->members_lock);
+	for (i = 0; i < grp->num_siblings; i++) {
+		struct thermal_zone_device *sib = grp->siblings[i];
+
+		mutex_lock(&sib->lock);
+		if (!list_empty(&sib->node))
+			__thermal_zone_device_update(sib, event);
+		mutex_unlock(&sib->lock);
+	}
+	mutex_unlock(&grp->members_lock);
+}
+
+/*
+ * Find the other available zones of (sensor, id) after the first one, np.
+ * Returns how many were stored in sib_np[] (with a reference each).
+ */
+static unsigned int thermal_of_zone_find_siblings(struct device_node *sensor, int id,
+						  struct device_node *np,
+						  struct device_node **sib_np)
+{
+	struct of_phandle_args sensor_specs;
+	struct device_node *tzs;
+	unsigned int nr = 0;
+
+	tzs = of_find_node_by_name(NULL, "thermal-zones");
+	if (!tzs)
+		return 0;
+
+	for_each_available_child_of_node_scoped(tzs, child) {
+		int count, i;
+
+		if (child == np)
+			continue;
+
+		count = of_count_phandle_with_args(child, "thermal-sensors",
+						   "#thermal-sensor-cells");
+		for (i = 0; i < count; i++) {
+			if (of_parse_phandle_with_args(child, "thermal-sensors",
+						       "#thermal-sensor-cells",
+						       i, &sensor_specs))
+				break;
+
+			of_node_put(sensor_specs.np);
+			if (sensor != sensor_specs.np ||
+			    id != (sensor_specs.args_count ? sensor_specs.args[0] : 0))
+				continue;
+
+			if (nr == THERMAL_OF_MAX_SIBLINGS) {
+				pr_warn("%pOFn: more than %d zones for %pOFn id=%d, ignored\n",
+					child, THERMAL_OF_MAX_SIBLINGS + 1, sensor, id);
+				break;
+			}
+
+			sib_np[nr++] = of_node_get(child);
+			break;
+		}
+	}
+
+	of_node_put(tzs);
+
+	return nr;
+}
+
+/*
+ * Before the first zone of (sensor, id) is registered: when the sensor has
+ * more zones, set up their group and make ops use the group callbacks.
+ * Returns NULL when there is nothing to group.
+ */
+static struct thermal_of_group *thermal_of_group_create(void *data,
+							struct thermal_zone_device_ops *ops)
+{
+	struct thermal_of_group *grp;
+
+	if (!data) {
+		pr_warn("sensor without private data, extra zones ignored\n");
+		return NULL;
+	}
+
+	if (thermal_of_group_find(data)) {
+		pr_warn("sensor data %p already has a zone group, extra zones ignored\n",
+			data);
+		return NULL;
+	}
+
+	grp = kzalloc(sizeof(*grp), GFP_KERNEL);
+	if (!grp)
+		return NULL;
+
+	grp->devdata = data;
+	grp->set_trips = ops->set_trips;
+	grp->change_mode = ops->change_mode;
+	mutex_init(&grp->members_lock);
+	mutex_init(&grp->trips_lock);
+
+	if (ops->set_trips) {
+		ops->set_trips = thermal_of_group_set_trips;
+		ops->change_mode = thermal_of_group_change_mode;
+	}
+
+	spin_lock(&thermal_of_groups_lock);
+	list_add_tail(&grp->node, &thermal_of_groups);
+	spin_unlock(&thermal_of_groups_lock);
+
+	return grp;
+}
+
+static void thermal_of_group_destroy(struct thermal_of_group *grp)
+{
+	spin_lock(&thermal_of_groups_lock);
+	list_del(&grp->node);
+	spin_unlock(&thermal_of_groups_lock);
+
+	mutex_destroy(&grp->members_lock);
+	mutex_destroy(&grp->trips_lock);
+	kfree(grp);
+}
+#endif /* CONFIG_THERMAL_OF_SHARED_SENSOR_ZONES */
+
 /**
  * thermal_of_zone_unregister - Cleanup the specific allocated ressources
  *
@@ -363,8 +674,42 @@ out:
  */
 static void thermal_of_zone_unregister(struct thermal_zone_device *tz)
 {
+#ifdef CONFIG_THERMAL_OF_SHARED_SENSOR_ZONES
+	struct thermal_zone_device *sib[THERMAL_OF_MAX_SIBLINGS];
+	struct thermal_of_group *grp;
+	unsigned int i, nr = 0;
+
+	grp = thermal_of_group_find(thermal_zone_device_priv(tz));
+	if (grp && READ_ONCE(grp->primary) == tz) {
+		/* the other zones of the sensor go first, then the group */
+		mutex_lock(&grp->members_lock);
+		nr = grp->num_siblings;
+		memcpy(sib, grp->siblings, nr * sizeof(*sib));
+		grp->num_siblings = 0;
+		mutex_unlock(&grp->members_lock);
+
+		for (i = 0; i < nr; i++) {
+			thermal_zone_device_disable(sib[i]);
+			thermal_of_group_forget(grp, sib[i], false);
+			thermal_zone_device_unregister(sib[i]);
+		}
+	} else if (grp) {
+		/* a sibling whose registration failed, or not grouped */
+		thermal_zone_device_disable(tz);
+		thermal_of_group_forget(grp, tz, false);
+		thermal_zone_device_unregister(tz);
+		return;
+	}
+
 	thermal_zone_device_disable(tz);
 	thermal_zone_device_unregister(tz);
+
+	if (grp)
+		thermal_of_group_destroy(grp);
+#else
+	thermal_zone_device_disable(tz);
+	thermal_zone_device_unregister(tz);
+#endif
 }
 
 /**
@@ -387,6 +732,143 @@ static void thermal_of_zone_unregister(struct thermal_zone_device *tz)
  *	- ENOMEM: if one structure can not be allocated
  *	- Other negative errors are returned by the underlying called functions
  */
+#ifdef CONFIG_THERMAL_OF_SHARED_SENSOR_ZONES
+static struct thermal_zone_device *thermal_of_zone_register_np(struct device_node *np,
+							       struct device_node *sensor,
+							       int id, void *data,
+							       const struct thermal_zone_device_ops *ops);
+
+static struct thermal_zone_device *thermal_of_zone_register(struct device_node *sensor, int id, void *data,
+							    const struct thermal_zone_device_ops *ops)
+{
+	struct device_node *sib_np[THERMAL_OF_MAX_SIBLINGS];
+	struct thermal_zone_device_ops of_ops = *ops;
+	struct thermal_of_group *grp = NULL;
+	struct thermal_zone_device *tz;
+	struct device_node *np;
+	unsigned int i, nr;
+
+	np = of_thermal_zone_find(sensor, id);
+	if (IS_ERR(np)) {
+		if (PTR_ERR(np) != -ENODEV)
+			pr_err("Failed to find thermal zone for %pOFn id=%d\n", sensor, id);
+		return ERR_CAST(np);
+	}
+
+	nr = thermal_of_zone_find_siblings(sensor, id, np, sib_np);
+	if (nr) {
+		grp = thermal_of_group_create(data, &of_ops);
+		if (!grp) {
+			for (i = 0; i < nr; i++)
+				of_node_put(sib_np[i]);
+			nr = 0;
+		}
+	}
+
+	tz = thermal_of_zone_register_np(np, sensor, id, data, &of_ops);
+	of_node_put(np);
+	if (IS_ERR(tz)) {
+		for (i = 0; i < nr; i++)
+			of_node_put(sib_np[i]);
+		if (grp)
+			thermal_of_group_destroy(grp);
+		return tz;
+	}
+
+	if (!grp)
+		return tz;
+
+	WRITE_ONCE(grp->primary, tz);
+
+	for (i = 0; i < nr; i++) {
+		struct thermal_zone_device *sib;
+
+		sib = thermal_of_zone_register_np(sib_np[i], sensor, id, data, &of_ops);
+		if (IS_ERR(sib)) {
+			pr_err("%pOFn: failed to register the extra zone of %pOFn id=%d: %ld\n",
+			       sib_np[i], sensor, id, PTR_ERR(sib));
+		} else {
+			mutex_lock(&grp->members_lock);
+			grp->siblings[grp->num_siblings++] = sib;
+			mutex_unlock(&grp->members_lock);
+			pr_debug("%s: extra zone of %pOFn id=%d (first zone %s)\n",
+				 sib->type, sensor, id, tz->type);
+		}
+		of_node_put(sib_np[i]);
+	}
+
+	return tz;
+}
+
+/*
+ * Register and enable the zone described by np (its trips, delays,
+ * parameters) for (sensor, id). np is not put.
+ */
+static struct thermal_zone_device *thermal_of_zone_register_np(struct device_node *np,
+							       struct device_node *sensor,
+							       int id, void *data,
+							       const struct thermal_zone_device_ops *ops)
+{
+	struct thermal_zone_device_ops of_ops = *ops;
+	struct thermal_zone_device *tz;
+	struct thermal_trip *trips;
+	struct thermal_zone_params tzp = {};
+	const char *action;
+	int delay, pdelay;
+	int ntrips;
+	int ret;
+
+	trips = thermal_of_trips_init(np, &ntrips);
+	if (IS_ERR(trips)) {
+		pr_err("Failed to parse trip points for %pOFn id=%d\n", sensor, id);
+		return ERR_CAST(trips);
+	}
+
+	if (!trips)
+		pr_info("No trip points found for %pOFn id=%d\n", sensor, id);
+
+	ret = thermal_of_monitor_init(np, &delay, &pdelay);
+	if (ret) {
+		pr_err("Failed to initialize monitoring delays from %pOFn\n", np);
+		goto out_kfree_trips;
+	}
+
+	thermal_of_parameters_init(np, &tzp);
+
+	of_ops.should_bind = thermal_of_should_bind;
+
+	ret = of_property_read_string(np, "critical-action", &action);
+	if (!ret)
+		if (!of_ops.critical && !strcasecmp(action, "reboot"))
+			of_ops.critical = thermal_zone_device_critical_reboot;
+
+	tz = thermal_zone_device_register_with_trips(np->name, trips, ntrips,
+						     data, &of_ops, &tzp,
+						     pdelay, delay);
+	if (IS_ERR(tz)) {
+		ret = PTR_ERR(tz);
+		pr_err("Failed to register thermal zone %pOFn: %d\n", np, ret);
+		goto out_kfree_trips;
+	}
+
+	kfree(trips);
+
+	ret = thermal_zone_device_enable(tz);
+	if (ret) {
+		pr_err("Failed to enabled thermal zone '%s', id=%d: %d\n",
+		       tz->type, tz->id, ret);
+		thermal_of_zone_unregister(tz);
+		return ERR_PTR(ret);
+	}
+
+	return tz;
+
+out_kfree_trips:
+	kfree(trips);
+
+	return ERR_PTR(ret);
+}
+#else /* !CONFIG_THERMAL_OF_SHARED_SENSOR_ZONES */
 static struct thermal_zone_device *thermal_of_zone_register(struct device_node *sensor, int id, void *data,
 							    const struct thermal_zone_device_ops *ops)
 {
@@ -461,6 +943,7 @@ out_of_node_put:
 
 	return ERR_PTR(ret);
 }
+#endif /* CONFIG_THERMAL_OF_SHARED_SENSOR_ZONES */
 
 static void devm_thermal_of_zone_release(struct device *dev, void *res)
 {
