@@ -1072,7 +1072,7 @@ static void ufshcd_pm_qos_update(struct ufs_hba *hba, bool on)
 	if (!hba->pm_qos_enabled)
 		return;
 
-	cpu_latency_qos_update_request(&hba->pm_qos_req, on ? 0 : PM_QOS_DEFAULT_VALUE);
+	cpu_latency_qos_update_request(&hba->pm_qos_req, on ? 60 : PM_QOS_DEFAULT_VALUE);
 }
 
 /**
@@ -1224,8 +1224,6 @@ static int ufshcd_scale_clks(struct ufs_hba *hba, unsigned long freq,
 		goto out;
 	}
 
-	ufshcd_pm_qos_update(hba, scale_up);
-
 out:
 	trace_ufshcd_profile_clk_scaling(hba,
 			(scale_up ? "up" : "down"),
@@ -1328,8 +1326,7 @@ static int ufshcd_wait_for_doorbell_clr(struct ufs_hba *hba,
 		}
 
 		spin_unlock_irqrestore(hba->host->host_lock, flags);
-		__set_current_state(TASK_UNINTERRUPTIBLE);
-		io_schedule_timeout(msecs_to_jiffies(20));
+		usleep_range(50, 100);
 		if (ktime_to_us(ktime_sub(ktime_get(), start)) >
 		    wait_timeout_us) {
 			timeout = true;
@@ -9371,9 +9368,9 @@ static const struct scsi_host_template ufshcd_driver_template = {
 	.eh_host_reset_handler   = ufshcd_eh_host_reset_handler,
 	.eh_timed_out		= ufshcd_eh_timed_out,
 	.this_id		= -1,
-	.sg_tablesize		= SG_ALL,
+	.sg_tablesize		= UFSHCD_MAX_SG_SEGMENTS,
 	.max_segment_size	= PRDT_DATA_BYTE_COUNT_MAX,
-	.max_sectors		= SZ_1M / SECTOR_SIZE,
+	.max_sectors		= SZ_2M / SECTOR_SIZE,
 	.max_host_blocked	= 1,
 	.track_queue_depth	= 1,
 	.skip_settle_delay	= 1,
@@ -9591,8 +9588,7 @@ static int ufshcd_setup_clocks(struct ufs_hba *hba, bool on)
 	if (ret)
 		return ret;
 
-	if (!ufshcd_is_clkscaling_supported(hba))
-		ufshcd_pm_qos_update(hba, on);
+	ufshcd_pm_qos_update(hba, on);
 out:
 	if (ret) {
 		list_for_each_entry(clki, head, list) {
@@ -10963,6 +10959,7 @@ int ufshcd_init(struct ufs_hba *hba, void __iomem *mmio_base, unsigned int irq)
 			dev_err(hba->dev, "scsi_add_host failed\n");
 			goto out_disable;
 		}
+		host->tag_set.flags |= BLK_MQ_F_NO_SCHED_BY_DEFAULT;
 		hba->scsi_host_added = true;
 	}
 
