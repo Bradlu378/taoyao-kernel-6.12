@@ -1594,8 +1594,7 @@ port_type_store(struct device *dev, struct device_attribute *attr,
 	int ret;
 	enum typec_port_type type;
 
-	if (port->cap->type != TYPEC_PORT_DRP ||
-	    !port->ops || !port->ops->port_type_set) {
+	if (port->cap->type != TYPEC_PORT_DRP) {
 		dev_dbg(dev, "changing port type not supported\n");
 		return -EOPNOTSUPP;
 	}
@@ -1609,6 +1608,12 @@ port_type_store(struct device *dev, struct device_attribute *attr,
 
 	if (port->port_type == type) {
 		ret = size;
+		goto unlock_and_ret;
+	}
+
+	if (!port->ops || !port->ops->port_type_set) {
+		dev_dbg(dev, "changing port type not supported\n");
+		ret = -EOPNOTSUPP;
 		goto unlock_and_ret;
 	}
 

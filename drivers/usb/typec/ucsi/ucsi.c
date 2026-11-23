@@ -118,8 +118,13 @@ static int ucsi_run_command(struct ucsi *ucsi, u64 command, u32 *cci,
 	if (ucsi->ops->read_cci(ucsi, cci))
 		return -EIO;
 
-	if (*cci & UCSI_CCI_BUSY)
+	if (*cci & UCSI_CCI_BUSY) {
+		if ((ucsi->quirks & UCSI_QTI_PPM_V1) ||
+		    UCSI_COMMAND(command) == UCSI_CANCEL)
+			return -EBUSY;
+
 		return ucsi_run_command(ucsi, UCSI_CANCEL, cci, NULL, 0, false) ?: -EBUSY;
+	}
 	if (ret)
 		return ret;
 
@@ -591,7 +596,7 @@ static int ucsi_register_altmodes(struct ucsi_connector *con, u8 recipient)
 		command |= UCSI_GET_ALTMODE_CONNECTOR_NUMBER(con->num);
 		command |= UCSI_GET_ALTMODE_OFFSET(i);
 		len = ucsi_send_command(con->ucsi, command, alt, sizeof(alt));
-		if (len == -EBUSY)
+		if (len == -EBUSY && !(con->ucsi->quirks & UCSI_QTI_PPM_V1))
 			continue;
 		if (len <= 0)
 			return len;
@@ -1006,10 +1011,12 @@ static void ucsi_pwr_opmode_change(struct ucsi_connector *con)
 	case UCSI_CONSTAT_PWR_OPMODE_PD:
 		con->rdo = con->status.request_data_obj;
 		typec_set_pwr_opmode(con->port, TYPEC_PWR_MODE_PD);
-		ucsi_partner_task(con, ucsi_get_src_pdos, 30, 0);
-		ucsi_partner_task(con, ucsi_check_altmodes, 30, HZ);
-		ucsi_partner_task(con, ucsi_register_partner_pdos, 1, HZ);
-		ucsi_partner_task(con, ucsi_check_connector_capability, 1, HZ);
+		if (!(con->ucsi->quirks & UCSI_QTI_PPM_V1)) {
+			ucsi_partner_task(con, ucsi_get_src_pdos, 30, 0);
+			ucsi_partner_task(con, ucsi_check_altmodes, 30, HZ);
+			ucsi_partner_task(con, ucsi_register_partner_pdos, 1, HZ);
+			ucsi_partner_task(con, ucsi_check_connector_capability, 1, HZ);
+		}
 		break;
 	case UCSI_CONSTAT_PWR_OPMODE_TYPEC1_5:
 		con->rdo = 0;
@@ -1048,7 +1055,8 @@ static int ucsi_register_partner(struct ucsi_connector *con)
 		break;
 	}
 
-	if (pwr_opmode == UCSI_CONSTAT_PWR_OPMODE_PD)
+	if (pwr_opmode == UCSI_CONSTAT_PWR_OPMODE_PD &&
+	    !(con->ucsi->quirks & UCSI_QTI_PPM_V1))
 		ucsi_register_device_pdos(con);
 
 	if (con->ucsi->cap.features & UCSI_CAP_GET_PD_MESSAGE)
@@ -1132,7 +1140,7 @@ static void ucsi_partner_change(struct ucsi_connector *con)
 
 static int ucsi_check_connection(struct ucsi_connector *con)
 {
-	u8 prev_flags = con->status.flags;
+	u16 prev_flags = con->status.flags;
 	u64 command;
 	int ret;
 
@@ -1202,6 +1210,8 @@ static void ucsi_handle_connector_change(struct work_struct *work)
 						  work);
 	struct ucsi *ucsi = con->ucsi;
 	enum typec_role role, prev_role;
+	u16 prev_flags;
+	bool partner_handled = false;
 	u64 command;
 	int ret;
 
@@ -1211,7 +1221,8 @@ static void ucsi_handle_connector_change(struct work_struct *work)
 		dev_err_once(ucsi->dev, "%s entered without EVENT_PENDING\n",
 			     __func__);
 
-	prev_role = !!(con->status.flags & UCSI_CONSTAT_PWR_DIR);
+	prev_flags = con->status.flags;
+	prev_role = !!(prev_flags & UCSI_CONSTAT_PWR_DIR);
 
 	command = UCSI_GET_CONNECTOR_STATUS | UCSI_CONNECTOR_NUMBER(con->num);
 
@@ -1249,19 +1260,22 @@ static void ucsi_handle_connector_change(struct work_struct *work)
 		typec_set_pwr_role(con->port, role);
 		ucsi_port_psy_changed(con);
 		ucsi_partner_change(con);
+		partner_handled = true;
 
 		if (con->status.flags & UCSI_CONSTAT_CONNECTED) {
 			ucsi_register_partner(con);
-			ucsi_partner_task(con, ucsi_check_connection, 1, HZ);
-			if (con->ucsi->cap.features & UCSI_CAP_GET_PD_MESSAGE)
-				ucsi_partner_task(con, ucsi_get_partner_identity, 1, HZ);
-			if (con->ucsi->cap.features & UCSI_CAP_CABLE_DETAILS)
-				ucsi_partner_task(con, ucsi_check_cable, 1, HZ);
+			if (!(ucsi->quirks & UCSI_QTI_PPM_V1)) {
+				ucsi_partner_task(con, ucsi_check_connection, 1, HZ);
+				if (con->ucsi->cap.features & UCSI_CAP_GET_PD_MESSAGE)
+					ucsi_partner_task(con, ucsi_get_partner_identity, 1, HZ);
+				if (con->ucsi->cap.features & UCSI_CAP_CABLE_DETAILS)
+					ucsi_partner_task(con, ucsi_check_cable, 1, HZ);
 
-			if (UCSI_CONSTAT_PWR_OPMODE(con->status.flags) ==
-			    UCSI_CONSTAT_PWR_OPMODE_PD) {
-				ucsi_partner_task(con, ucsi_register_partner_pdos, 1, HZ);
-				ucsi_partner_task(con, ucsi_check_connector_capability, 1, HZ);
+				if (UCSI_CONSTAT_PWR_OPMODE(con->status.flags) ==
+				    UCSI_CONSTAT_PWR_OPMODE_PD) {
+					ucsi_partner_task(con, ucsi_register_partner_pdos, 1, HZ);
+					ucsi_partner_task(con, ucsi_check_connector_capability, 1, HZ);
+				}
 			}
 		} else {
 			ucsi_unregister_partner(con);
@@ -1274,8 +1288,28 @@ static void ucsi_handle_connector_change(struct work_struct *work)
 
 	if (con->partner && con->status.change & UCSI_CONSTAT_PARTNER_CHANGE) {
 		ucsi_partner_change(con);
+		partner_handled = true;
 
 		/* Complete pending data role swap */
+		if (!completion_done(&con->complete))
+			complete(&con->complete);
+
+		if ((ucsi->quirks & UCSI_QTI_PPM_V1) &&
+		    (UCSI_CONSTAT_PARTNER_FLAGS(con->status.flags) &
+		     UCSI_CONSTAT_PARTNER_FLAG_ALT_MODE))
+			ucsi_partner_task(con, ucsi_check_altmodes, 1, 0);
+	}
+
+	/*
+	 * Legacy USB-A to USB-C connections report PARTNER_FLAG_USB only after
+	 * BC1.2 charger detection completes (notified via BC_CHANGE without
+	 * PARTNER_CHANGE), and QTI UCSI v1.x PPM updates PARTNER_TYPE on
+	 * SET_UOR without setting PARTNER_CHANGE. Re-evaluate the USB role and
+	 * wake pending role swaps whenever partner flags or type changed.
+	 */
+	if (!partner_handled && (con->status.flags & UCSI_CONSTAT_CONNECTED) &&
+	    ((con->status.flags ^ prev_flags) & GENMASK(15, 5))) {
+		ucsi_partner_change(con);
 		if (!completion_done(&con->complete))
 			complete(&con->complete);
 	}
@@ -1423,7 +1457,7 @@ static int ucsi_role_cmd(struct ucsi_connector *con, u64 command)
 	int ret;
 
 	ret = ucsi_send_command(con->ucsi, command, NULL, 0);
-	if (ret == -ETIMEDOUT) {
+	if (ret == -ETIMEDOUT && !(con->ucsi->quirks & UCSI_QTI_PPM_V1)) {
 		u64 c;
 
 		/* PPM most likely stopped responding. Resetting everything. */
@@ -1438,43 +1472,133 @@ static int ucsi_role_cmd(struct ucsi_connector *con, u64 command)
 	return ret;
 }
 
+static bool ucsi_partner_has_exact_data_role(u16 flags, enum typec_data_role role)
+{
+	switch (UCSI_CONSTAT_PARTNER_TYPE(flags)) {
+	case UCSI_CONSTAT_PARTNER_TYPE_DFP:
+		return role == TYPEC_DEVICE;
+	case UCSI_CONSTAT_PARTNER_TYPE_UFP:
+		return role == TYPEC_HOST;
+	default:
+		return false;
+	}
+}
+
+static bool ucsi_partner_matches_data_role(u16 flags, enum typec_data_role role)
+{
+	switch (UCSI_CONSTAT_PARTNER_TYPE(flags)) {
+	case UCSI_CONSTAT_PARTNER_TYPE_DFP:
+		return role == TYPEC_DEVICE;
+	case UCSI_CONSTAT_PARTNER_TYPE_UFP:
+	case UCSI_CONSTAT_PARTNER_TYPE_CABLE_AND_UFP:
+	case UCSI_CONSTAT_PARTNER_TYPE_CABLE:
+		return role == TYPEC_HOST;
+	default:
+		return false;
+	}
+}
+
 static int ucsi_dr_swap(struct typec_port *port, enum typec_data_role role)
 {
 	struct ucsi_connector *con = typec_get_drvdata(port);
-	u8 partner_type;
 	u64 command;
 	int ret = 0;
+	int i;
 
 	mutex_lock(&con->lock);
 
-	if (!con->partner) {
-		ret = -ENOTCONN;
-		goto out_unlock;
+	for (i = 0; i < 10; i++) {
+		if (!con->partner) {
+			if (!work_pending(&con->work)) {
+				command = UCSI_GET_CONNECTOR_STATUS |
+					  UCSI_CONNECTOR_NUMBER(con->num);
+				ret = ucsi_send_command(con->ucsi, command,
+							&con->status,
+							sizeof(con->status));
+				if (ret >= 0) {
+					if (con->ucsi->ops->connector_status)
+						con->ucsi->ops->connector_status(con);
+					if (con->status.flags & UCSI_CONSTAT_CONNECTED) {
+						ucsi_register_partner(con);
+						ucsi_pwr_opmode_change(con);
+						ucsi_partner_change(con);
+					}
+				}
+			}
+			if (!con->partner) {
+				if (i == 9) {
+					ret = -ENOTCONN;
+					goto out_unlock;
+				}
+				mutex_unlock(&con->lock);
+				msleep(100);
+				mutex_lock(&con->lock);
+				continue;
+			}
+		}
+
+		/*
+		 * Only skip UCSI_SET_UOR when the partner is strictly UFP/DFP
+		 * (matching msm-5.4). Active E-marked 6A cables on 67W chargers
+		 * can report PARTNER_TYPE_CABLE before DR_Swap while the phone
+		 * is still UFP on CC; UCSI_SET_UOR must reach the ADSP PPM so
+		 * Xiaomi SVID 0x2717 UVDM authentication can proceed.
+		 */
+		if (ucsi_partner_has_exact_data_role(con->status.flags, role)) {
+			ucsi_partner_change(con);
+			ret = 0;
+			goto out_unlock;
+		}
+
+		reinit_completion(&con->complete);
+
+		command = UCSI_SET_UOR | UCSI_CONNECTOR_NUMBER(con->num);
+		command |= UCSI_SET_UOR_ROLE(role);
+		command |= UCSI_SET_UOR_ACCEPT_ROLE_SWAPS;
+		ret = ucsi_role_cmd(con, command);
+		if (ret != -EBUSY)
+			break;
+
+		mutex_unlock(&con->lock);
+		msleep(100);
+		mutex_lock(&con->lock);
 	}
-
-	partner_type = UCSI_CONSTAT_PARTNER_TYPE(con->status.flags);
-	if ((partner_type == UCSI_CONSTAT_PARTNER_TYPE_DFP &&
-	     role == TYPEC_DEVICE) ||
-	    (partner_type == UCSI_CONSTAT_PARTNER_TYPE_UFP &&
-	     role == TYPEC_HOST))
-		goto out_unlock;
-
-	reinit_completion(&con->complete);
-
-	command = UCSI_SET_UOR | UCSI_CONNECTOR_NUMBER(con->num);
-	command |= UCSI_SET_UOR_ROLE(role);
-	command |= UCSI_SET_UOR_ACCEPT_ROLE_SWAPS;
-	ret = ucsi_role_cmd(con, command);
 	if (ret < 0)
 		goto out_unlock;
 
 	mutex_unlock(&con->lock);
 
-	if (!wait_for_completion_timeout(&con->complete,
-					 msecs_to_jiffies(UCSI_SWAP_TIMEOUT_MS)))
-		return -ETIMEDOUT;
+	for (i = 0; i < UCSI_SWAP_TIMEOUT_MS / 250; i++) {
+		bool signaled = wait_for_completion_timeout(&con->complete,
+							    msecs_to_jiffies(250)) > 0;
 
-	return 0;
+		mutex_lock(&con->lock);
+		if (!con->partner) {
+			mutex_unlock(&con->lock);
+			return -ENOTCONN;
+		}
+
+		if (!signaled) {
+			command = UCSI_GET_CONNECTOR_STATUS |
+				  UCSI_CONNECTOR_NUMBER(con->num);
+			ret = ucsi_send_command(con->ucsi, command,
+						&con->status,
+						sizeof(con->status));
+			if (ret >= 0 && con->ucsi->ops->connector_status)
+				con->ucsi->ops->connector_status(con);
+		} else {
+			reinit_completion(&con->complete);
+		}
+
+		if (ucsi_partner_matches_data_role(con->status.flags, role)) {
+			ucsi_partner_change(con);
+			mutex_unlock(&con->lock);
+			return 0;
+		}
+		mutex_unlock(&con->lock);
+	}
+
+	return -ETIMEDOUT;
 
 out_unlock:
 	mutex_unlock(&con->lock);
@@ -1513,15 +1637,33 @@ static int ucsi_pr_swap(struct typec_port *port, enum typec_role role)
 	mutex_unlock(&con->lock);
 
 	if (!wait_for_completion_timeout(&con->complete,
-					 msecs_to_jiffies(UCSI_SWAP_TIMEOUT_MS)))
+					 msecs_to_jiffies(UCSI_SWAP_TIMEOUT_MS))) {
+		mutex_lock(&con->lock);
+		command = UCSI_GET_CONNECTOR_STATUS |
+			  UCSI_CONNECTOR_NUMBER(con->num);
+		if (con->partner &&
+		    ucsi_send_command(con->ucsi, command, &con->status,
+				      sizeof(con->status)) >= 0) {
+			if (con->ucsi->ops->connector_status)
+				con->ucsi->ops->connector_status(con);
+			cur_role = !!(con->status.flags & UCSI_CONSTAT_PWR_DIR);
+			if (cur_role == role) {
+				typec_set_pwr_role(con->port, cur_role);
+				goto check_opmode;
+			}
+		}
+		mutex_unlock(&con->lock);
 		return -ETIMEDOUT;
+	}
 
 	mutex_lock(&con->lock);
 
+check_opmode:
 	/* Something has gone wrong while swapping the role */
 	if (UCSI_CONSTAT_PWR_OPMODE(con->status.flags) !=
 	    UCSI_CONSTAT_PWR_OPMODE_PD) {
-		ucsi_reset_connector(con, true);
+		if (!(con->ucsi->quirks & UCSI_QTI_PPM_V1))
+			ucsi_reset_connector(con, true);
 		ret = -EPROTO;
 	}
 
@@ -1531,9 +1673,18 @@ out_unlock:
 	return ret;
 }
 
+static int ucsi_port_type_set(struct typec_port *port,
+			      enum typec_port_type type)
+{
+	struct ucsi_connector *con = typec_get_drvdata(port);
+
+	return type == con->typec_cap.type ? 0 : -EOPNOTSUPP;
+}
+
 static const struct typec_operations ucsi_ops = {
 	.dr_set = ucsi_dr_swap,
-	.pr_set = ucsi_pr_swap
+	.pr_set = ucsi_pr_swap,
+	.port_type_set = ucsi_port_type_set,
 };
 
 /* Caller must call fwnode_handle_put() after use */
@@ -1677,10 +1828,12 @@ static int ucsi_register_port(struct ucsi *ucsi, struct ucsi_connector *con)
 		ucsi_register_partner(con);
 		ucsi_pwr_opmode_change(con);
 		ucsi_port_psy_changed(con);
-		if (con->ucsi->cap.features & UCSI_CAP_GET_PD_MESSAGE)
-			ucsi_get_partner_identity(con);
-		if (con->ucsi->cap.features & UCSI_CAP_CABLE_DETAILS)
-			ucsi_check_cable(con);
+		if (!(ucsi->quirks & UCSI_QTI_PPM_V1)) {
+			if (con->ucsi->cap.features & UCSI_CAP_GET_PD_MESSAGE)
+				ucsi_get_partner_identity(con);
+			if (con->ucsi->cap.features & UCSI_CAP_CABLE_DETAILS)
+				ucsi_check_cable(con);
+		}
 	}
 
 	/* Only notify USB controller if partner supports USB data */
@@ -1697,10 +1850,15 @@ static int ucsi_register_port(struct ucsi *ucsi, struct ucsi_connector *con)
 	if (con->partner &&
 	    UCSI_CONSTAT_PWR_OPMODE(con->status.flags) ==
 	    UCSI_CONSTAT_PWR_OPMODE_PD) {
-		ucsi_register_device_pdos(con);
-		ucsi_get_src_pdos(con);
-		ucsi_check_altmodes(con);
-		ucsi_check_connector_capability(con);
+		if (!(ucsi->quirks & UCSI_QTI_PPM_V1)) {
+			ucsi_register_device_pdos(con);
+			ucsi_get_src_pdos(con);
+			ucsi_check_connector_capability(con);
+		}
+		if (!(ucsi->quirks & UCSI_QTI_PPM_V1) ||
+		    (UCSI_CONSTAT_PARTNER_FLAGS(con->status.flags) &
+		     UCSI_CONSTAT_PARTNER_FLAG_ALT_MODE))
+			ucsi_check_altmodes(con);
 	}
 
 	trace_ucsi_register_port(con->num, &con->status);

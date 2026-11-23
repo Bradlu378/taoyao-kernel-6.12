@@ -275,6 +275,10 @@ int ucsi_register_port_psy(struct ucsi_connector *con)
 	struct device *dev = con->ucsi->dev;
 	char *psy_name;
 
+	/* con->psy stays NULL: the other psy helpers already handle that */
+	if (con->ucsi->quirks & UCSI_NO_PORT_PSY)
+		return 0;
+
 	psy_cfg.drv_data = con;
 	psy_cfg.fwnode = dev_fwnode(dev);
 
