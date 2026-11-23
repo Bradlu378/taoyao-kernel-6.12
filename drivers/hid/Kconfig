@@ -125,6 +125,23 @@ config HID_ACRUX_FF
 	Say Y here if you want to enable force feedback support for ACRUX
 	game controllers.
 
+config HID_AKSYS_QRD
+	tristate "AKSys gamepad USB adapter support"
+	depends on HID && MACH_XIAOMI_TAOYAO
+	help
+	  Support for the AKSys / Qualcomm QRD gamepad USB adapter and its
+	  Bluetooth variant (USB 0a12:1000 and 1234:1000, Bluetooth
+	  0a12:0016), as in the Xiaomi msm-5.4 taoyao kernel. The module is
+	  called hid-aksys.
+
+config AKSYS_QRD_FF
+	bool "AKSys gamepad USB adapter force feedback support"
+	depends on HID_AKSYS_QRD
+	select INPUT_FF_MEMLESS
+	help
+	  Say Y here if you have a AKSys gamepad USB adapter and want to
+	  enable force feedback support for it.
+
 config HID_APPLE
 	tristate "Apple {i,Power,Mac}Books"
 	depends on LEDS_CLASS
