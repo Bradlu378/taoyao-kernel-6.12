@@ -172,8 +172,28 @@ static int snd_compr_free(struct inode *inode, struct file *f)
 static int snd_compr_update_tstamp(struct snd_compr_stream *stream,
 		struct snd_compr_tstamp *tstamp)
 {
+#if IS_ENABLED(CONFIG_AUDIO_QGKI)
+	int err;
+#endif
+
 	if (!stream->ops->pointer)
 		return -ENOTSUPP;
+#if IS_ENABLED(CONFIG_AUDIO_QGKI)
+	/*
+	 * msm-5.4 QGKI core: the pointer error goes back to the caller
+	 * (SNDRV_COMPRESS_TSTAMP returns the -ENETRESET of an ADSP restart,
+	 * which the 5.4 audio HALs use to mark the stream offline), and the
+	 * 64-bit byte counts stay as the DSP driver keeps them in its pointer
+	 * callback (msm-compress-q6-v2), instead of being cut to the 32-bit
+	 * copied_total, which wraps after 4 GiB of one stream.
+	 */
+	err = stream->ops->pointer(stream, tstamp);
+	if (err)
+		return err;
+	pr_debug("dsp consumed till %u total %llu bytes\n",
+		tstamp->byte_offset,
+		stream->runtime->total_bytes_transferred);
+#else
 	stream->ops->pointer(stream, tstamp);
 	pr_debug("dsp consumed till %d total %d bytes\n",
 		tstamp->byte_offset, tstamp->copied_total);
@@ -181,6 +201,7 @@ static int snd_compr_update_tstamp(struct snd_compr_stream *stream,
 		stream->runtime->total_bytes_transferred = tstamp->copied_total;
 	else
 		stream->runtime->total_bytes_available = tstamp->copied_total;
+#endif
 	return 0;
 }
 
@@ -604,8 +625,19 @@ snd_compress_check_input(struct snd_compr_stream *stream, struct snd_compr_param
 		return -EINVAL;
 
 	/* now codec parameters */
+#if IS_ENABLED(CONFIG_AUDIO_QGKI)
+	/*
+	 * msm-5.4 QGKI: the 5.4 UAPI ends the codec ids with the QTI ones,
+	 * SND_AUDIOCODEC_MAX = SND_AUDIOCODEC_EAC3 (0x100b), which the 5.4
+	 * audio HALs pass for MP2/AC3/E-AC3/DTS/TrueHD (msm-compress-q6-v2
+	 * decodes them); the 6.12 UAPI stops at SND_AUDIOCODEC_APE.
+	 */
+	if (params->codec.id == 0 || params->codec.id > 0x0000100B)
+		return -EINVAL;
+#else
 	if (params->codec.id == 0 || params->codec.id > SND_AUDIOCODEC_MAX)
 		return -EINVAL;
+#endif
 
 	if (params->codec.ch_in == 0 || params->codec.ch_out == 0)
 		return -EINVAL;
@@ -985,6 +1017,29 @@ static int snd_compr_partial_drain(struct snd_compr_stream *stream)
 	return snd_compress_wait_for_drain(stream);
 }
 
+#if IS_ENABLED(CONFIG_AUDIO_QGKI)
+/* QGKI SNDRV_COMPRESS_SET_NEXT_TRACK_PARAM ioctl for gapless codec metadata. */
+static int snd_compr_set_next_track_param(struct snd_compr_stream *stream,
+		unsigned long arg)
+{
+	union snd_codec_options codec_options;
+
+	if (!stream->set_next_track_param)
+		return -ENOTTY;
+
+	/* set next track params when stream is running or has been setup */
+	if (stream->runtime->state != SNDRV_PCM_STATE_SETUP &&
+			stream->runtime->state != SNDRV_PCM_STATE_RUNNING)
+		return -EPERM;
+
+	if (copy_from_user(&codec_options, (void __user *)arg,
+				sizeof(codec_options)))
+		return -EFAULT;
+
+	return stream->set_next_track_param(stream, &codec_options);
+}
+#endif
+
 #if IS_ENABLED(CONFIG_SND_COMPRESS_ACCEL)
 
 static struct snd_compr_task_runtime *
@@ -1323,6 +1378,10 @@ static long snd_compr_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 		return snd_compr_partial_drain(stream);
 	case _IOC_NR(SNDRV_COMPRESS_NEXT_TRACK):
 		return snd_compr_next_track(stream);
+#if IS_ENABLED(CONFIG_AUDIO_QGKI)
+	case _IOC_NR(SNDRV_COMPRESS_SET_NEXT_TRACK_PARAM):
+		return snd_compr_set_next_track_param(stream, arg);
+#endif
 	}
 
 	return -ENOTTY;

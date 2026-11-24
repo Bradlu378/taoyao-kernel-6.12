@@ -93,6 +93,12 @@ struct snd_compr_runtime {
 	ANDROID_KABI_RESERVE(1);
 };
 
+struct snd_compr_stream;
+
+/* msm-5.4 SNDRV_COMPRESS_SET_NEXT_TRACK_PARAM handler, see snd_compr_stream */
+typedef int (*snd_compr_set_next_track_param_t)(struct snd_compr_stream *stream,
+				union snd_codec_options *codec_options);
+
 /**
  * struct snd_compr_stream: compressed stream
  * @name: device name
@@ -107,6 +113,10 @@ struct snd_compr_runtime {
  * @pause_in_draining: paused during draining state, true when set
  * @private_data: pointer to DSP private data
  * @dma_buffer: allocated buffer if any
+ * @set_next_track_param: the msm-5.4 SNDRV_COMPRESS_SET_NEXT_TRACK_PARAM
+ *	handler (codec specific data of the next gapless track), served with
+ *	CONFIG_AUDIO_QGKI only. The DSP driver sets it in its open callback;
+ *	the ioctl returns -ENOTTY while it is NULL.
  */
 struct snd_compr_stream {
 	const char *name;
@@ -122,7 +132,12 @@ struct snd_compr_stream {
 	void *private_data;
 	struct snd_dma_buffer dma_buffer;
 
-	ANDROID_KABI_RESERVE(1);
+	/*
+	 * in the KABI slot, so the layout is the same with and without
+	 * CONFIG_AUDIO_QGKI (some audio files #undef it after their includes)
+	 */
+	ANDROID_KABI_USE(1, snd_compr_set_next_track_param_t
+				set_next_track_param);
 };
 
 /**

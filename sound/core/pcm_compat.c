@@ -640,6 +640,18 @@ static long snd_pcm_ioctl_compat(struct file *file, unsigned int cmd, unsigned l
 	case SNDRV_PCM_IOCTL_CHANNEL_INFO_X32:
 		return snd_pcm_ioctl_channel_info_x32(substream, argp);
 #endif /* CONFIG_X86_X32_ABI */
+#if IS_ENABLED(CONFIG_AUDIO_QGKI)
+	default:
+		/*
+		 * msm-5.4 QGKI: the 'U' ioctls of 32-bit callers (the sound
+		 * trigger HAL of the taoyao ROMs is 32-bit). 5.4 had a
+		 * compat_ioctl PCM op for them; here they go to the driver's
+		 * ioctl callback, and the driver tells the 32-bit layouts
+		 * apart with in_compat_syscall() (msm-lsm-client.c).
+		 */
+		if (_IOC_TYPE(cmd) == 'U')
+			return snd_pcm_common_ioctl(file, substream, cmd, argp);
+#endif /* CONFIG_AUDIO_QGKI */
 	}
 
 	return -ENOIOCTLCMD;
