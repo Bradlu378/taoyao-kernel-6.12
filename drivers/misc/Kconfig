@@ -627,6 +627,39 @@ config PKVM_SMC_FILTER
 
 	  Say N here unless you know what you are doing.
 
+config MI_HARDWARE_ID
+	tristate "Xiaomi hardware identification module"
+	help
+	  This adds support for MI hardware identification driver.
+
+config PERF_HELPER
+	tristate "Xiaomi perf lock records (/proc/perflock_records)"
+	depends on PROC_FS
+	help
+	  Expose /proc/perflock_records ring buffer for vendor perf HAL logs.
+
+config GPIO_TESTING_MODE
+	tristate "GPIO RF test-mode detector"
+	depends on GPIOLIB && OF
+	help
+	  Monitor modem,md-testing-mode GPIOs and emit STATUS uevents.
+
+config MI_MEMORY_SYSFS
+	tristate "Xiaomi UFS and DDR information sysfs"
+	depends on MACH_XIAOMI_TAOYAO
+	depends on SCSI_UFSHCD && QCOM_SMEM && OF && PROC_FS
+	help
+	  Expose read-only UFS health/descriptor attributes and DDR info
+	  under /sys/class/mi_memory and /proc/mv.
+
+config DEBUG_POWER_MI
+	bool "Xiaomi power debug sysfs (/sys/class/power_debug)"
+	depends on MACH_XIAOMI_TAOYAO
+	default y
+	help
+	  Provide /sys/class/power_debug attributes consumed by vendor power
+	  management and battery saver services.
+
 source "drivers/misc/c2port/Kconfig"
 source "drivers/misc/eeprom/Kconfig"
 source "drivers/misc/cb710/Kconfig"
