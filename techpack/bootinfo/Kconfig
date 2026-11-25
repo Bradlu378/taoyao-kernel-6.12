@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config BOOT_INFO
+	tristate "Xiaomi boot info (/sys/bootinfo)"
+	help
+	  bootinfo.ko of the Xiaomi taoyao 5.4 kernel (techpack/bootinfo,
+	  CONFIG_BOOT_INFO=m, vendor modules.load): /sys/bootinfo/
+	  powerup_reason, powerup_reason_details, poweroff_reason and
+	  poweroff_reason_details, decoded from the bootinfo.pureason and
+	  bootinfo.pdreason module parameters that the bootloader puts on
+	  the kernel command line. MIUI/HyperOS services read them.
+
+	  Say M for taoyao (taoyao_defconfig).

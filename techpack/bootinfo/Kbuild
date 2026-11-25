@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Xiaomi bootinfo.ko (5.4: techpack/bootinfo, CONFIG_BOOT_INFO=m with POWER_RESET_MSM)
+obj-$(CONFIG_BOOT_INFO) += bootinfo.o
