@@ -1,0 +1,173 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config SND_EVENT
+	tristate "Audio subsystem event notifier"
+
+config MSM_QDSP6_PDR
+	tristate "QDSP6 protection domain restart notifications"
+	depends on QCOM_PDR_HELPERS
+
+config MSM_QDSP6_SSR
+	bool
+
+config MSM_QDSP6_NOTIFIER
+	tristate "QDSP6 audio service notifier"
+	depends on QCOM_RPROC_COMMON && QCOM_PDR_HELPERS
+	select MSM_QDSP6_PDR
+	select MSM_QDSP6_SSR
+
+config MSM_QDSP6_APRV2_RPMSG
+	tristate "QDSP6 APR v2 over rpmsg"
+	depends on RPMSG && QCOM_SCM
+	select SND_EVENT
+	select MSM_QDSP6_NOTIFIER
+
+config MSM_ADSP_LOADER
+	tristate "ADSP loader"
+	depends on MSM_QDSP6_APRV2_RPMSG && REMOTEPROC
+	help
+	  Boots the ADSP when userspace writes /sys/kernel/boot_adsp/boot.
+
+config SND_SOC_LAHAINA
+	tristate "Lahaina sound card"
+	depends on SND_SOC && MSM_QDSP6_APRV2_RPMSG && QCOM_SCM && PINCTRL_MSM
+	# the MBHC (mbhc_dlkm) and the machine driver call the FSA4480 USB-C
+	# switch driver when it is enabled: with QCOM_FSA4480_I2C=m the card
+	# can only be a module too
+	depends on QCOM_FSA4480_I2C || !QCOM_FSA4480_I2C
+	help
+	  Builds the lahaina sound card the way Qualcomm's lahaina target
+	  does: the q6 DSP interface, the ASoC platform and machine drivers,
+	  SoundWire, the LPASS pin controller, bolero with its RX, TX and VA
+	  macros, the WCD938x codec and the WCD937x and WSA883x codecs the
+	  machine driver calls into, and the WCD938x and WCD937x SoundWire
+	  slave drivers (wcd938x_slave_dlkm, wcd937x_slave_dlkm).
+
+	  With QCOM_FSA4480_I2C the USB-C analog headset path is live: the
+	  MBHC registers with the FSA4480 driver for analog audio accessory
+	  events and the machine driver swaps MIC/GND through it.
+
+config TARGET_PRODUCT_TAOYAO
+	bool "Xiaomi taoyao (Mi 12 Lite) audio tuning"
+	depends on SND_SOC_LAHAINA
+	default y if MACH_XIAOMI_TAOYAO
+	help
+	  The audio code paths the Xiaomi taoyao 5.4 kernel built under
+	  CONFIG_TARGET_PRODUCT_TAOYAO (a -D flag of its techpack/audio
+	  Kbuild files for TARGET_PRODUCT=taoyao):
+	   - the WCD937x TX SoundWire master port table with TX1 and TX2
+	     swapped (lahaina-port-config.h),
+	   - 4 instead of 2 GND/MIC swap detections before a USB-C headset
+	     is reported as GND/MIC swapped, and the swap_gnd_mic() result of
+	     the FSA4480 switch taken as 0 = switched (wcd-mbhc-adc.c),
+	   - the MICBIAS2 disable request to the codec on plug removal
+	     (wcd-mbhc-v2.c) and its MICB2_DISABLE handling (wcd937x.c),
+	   - the USB-C headset MBHC of the stock mbhc_dlkm.ko: insertion
+	     debounce 8, L_DET_EN/clock restart on an analog audio accessory
+	     and detection stop on its early removal (wcd-mbhc-v2.c),
+	   - the TX2 decimator mute for 1200 ms when a headset is unplugged
+	     (bolero_tx_macro_mute_hs(), tx-macro.c),
+	   - no "HPH{L,R} Impedance"/"HPH Type" controls (wcd937x-mbhc.c),
+	   - "CDC_DMA_RX_6 SetCalMode" and "CDC_DMA_TX_4 SetCalMode"
+	     (msm-dai-q6-v2.c),
+	   - the TX macro SMIC muxes always on the analog path (tx-macro.c),
+	   - the MI2S port id check in the MI2S DAI hw_params (with the
+	     TFA98xx amplifiers),
+	   - hw:x,32 is "Tertiary MI2S TX_Hostless" (lahaina.c), and the
+	     primary/tertiary MI2S and primary TDM hostless front ends also
+	     take S24_3LE, the tertiary TDM1 hostless playback 8-96 kHz
+	     (msm-dai-fe.c), as in the stock machine_dlkm.ko and
+	     platform_dlkm.ko,
+	   - RX_CDC_DMA_RX_1/2/3/5/6 as DPCM back ends (no_pcm) like
+	     RX_CDC_DMA_RX_0, as in the stock machine_dlkm.ko (lahaina.c).
+
+	  On by default with MACH_XIAOMI_TAOYAO (taoyao_defconfig), off for
+	  every other board. Say Y only for taoyao.
+
+config AUDIO_QGKI
+	bool "msm-5.4 QGKI audio interfaces"
+	depends on SND_SOC_LAHAINA
+	default y if MACH_XIAOMI_TAOYAO
+	help
+	  The audio interfaces the Xiaomi taoyao 5.4 kernel had with
+	  CONFIG_AUDIO_QGKI=y, required by SM7325 vendor audio and sound-trigger HALs:
+	   - the PCM core passes ioctls with the 'U' magic to the PCM
+	     driver, for native and 32-bit callers (sound/core): the
+	     SNDRV_LSM_* ioctls of the sound trigger HAL (voice wakeup),
+	     SNDRV_PCM_IOCTL_DSP_POSITION and SNDRV_VOICE_IOCTL_LCH,
+	   - the 32-bit SNDRV_LSM_* layouts (msm-lsm-client.c),
+	   - the codec calibration hwdep "Codec <name>" (hwC0D1000) that the
+	     ACDB loader sends the MBHC calibration through (wcdcal-hwdep.c),
+	   - the routing hwdep nodes of the back ends (DS2 DAP ioctls),
+	   - the HPH over-current and GND/MIC swap ("unsupported") jack
+	     reports and the OCP re-arm when the headphone PA turns off
+	     (wcd-mbhc-v2.c, wcd-mbhc-adc.c),
+	   - the compress offload ABI of the 5.4 HALs (sound/core,
+	     msm-compress-q6-v2.c): SNDRV_COMPRESS_SET_NEXT_TRACK_PARAM, the
+	     QTI codec ids up to SND_AUDIOCODEC_EAC3, the pointer error
+	     (-ENETRESET after an ADSP restart) returned by
+	     SNDRV_COMPRESS_TSTAMP, the 64-bit byte counts of the driver,
+	     and compr_passthr/flags in the 5.4 snd_codec words,
+	   - SOC_SINGLE_MULTI_EXT() controls with xcount values in [0, xmax]
+	     as msm-5.4 snd_soc_info_multi_ext() reported them, so that the
+	     HAL's array writes ("App Type Config", "Backend Device Channel
+	     Map", "Playback Device Channel Map", "Device PP Params", ...)
+	     are accepted (msm-soc-multi-ext.h),
+	   - the formats of the 5.4 no_host_hardware (S16_LE, S24_LE,
+	     S24_3LE, S32_LE) for the hostless front ends
+	     (msm-pcm-hostless.c).
+	  The parts of the 5.4 code that need the msm-5.4 ALSA/ASoC core
+	  itself (DPCM async_ops and dynamic_be, the delay_blk and
+	  compat_ioctl PCM ops, the driver-side compress drain) stay on
+	  their GKI paths. The q6afe calibration hwdep is not built for
+	  lahaina on 5.4 either (CONFIG_AFE_HWDEP is qcs405 only).
+
+	  On by default with MACH_XIAOMI_TAOYAO (taoyao_defconfig), off for
+	  every other board, whose ROMs use /dev/msm_lsm_cdev instead.
+
+config SND_SOC_TFA9874
+	tristate "NXP TFA9874 smart amplifier (Xiaomi taoyao)"
+	depends on I2C && SND_SOC_LAHAINA
+	select REGMAP_I2C
+	help
+	  The two NXP TFA9874 speaker amplifiers of the Xiaomi Mi 12 Lite
+	  (taoyao) on the primary MI2S interface, driven by NXP's TFA98xx
+	  driver (tfa98xx_dlkm.ko), with the speaker protection running on
+	  the ADSP as the TFADSP AFE module.
+
+	  Also enables the taoyao hookup in the lahaina sound card: the
+	  amplifiers as PRI_MI2S_RX codecs (taken when the card's DT lists
+	  them in asoc-codec-names), the "Primary MI2S TX_Hostless" capture
+	  front end for their I/V feedback, the TFADSP calibration helpers in
+	  q6afe and the PRI_MI2S_RX feedback routing. Boards without these
+	  amplifiers leave it off.
+
+config ELUS_PROXIMITY
+	tristate "Elliptic Labs ultrasound virtual proximity sensor (Xiaomi taoyao)"
+	depends on SND_SOC_LAHAINA
+	help
+	  The Elliptic Labs ultrasound proximity sensor the Xiaomi taoyao 5.4
+	  kernel builds into q6_dlkm (techpack audio config: ELUS_PROXIMITY=m).
+	  The engine runs on the ADSP behind the AFE; the kernel side is
+	  built into q6_dlkm.ko (there is no separate module) and provides:
+	   - /dev/elliptic0 and /dev/elliptic1 (class "chardev"), the engine
+	     data for the Elliptic sensors HAL, plus /dev/elliptic_us_io and
+	     /dev/elliptic_us_ctrl_io,
+	   - /sys/elliptic/engine/ (calibration, version, branch, state, ...),
+	   - the "Ultrasound *" mixer controls of the routing component,
+	   - the ULTRASOUND_HOSTLESS_USRX/USTX front ends with the
+	     "CDC_DMA Hostless_USRX"/"CDC_DMA Hostless_USTX" links of the
+	     lahaina card (on taoyao the playback goes to PRI_MI2S_DL_HL).
+
+	  Say M for taoyao (taoyao_defconfig).
+
+config MIUS_IIO
+	tristate "Xiaomi ultrasound proximity IIO device (us_prox_iio)"
+	depends on IIO && IIO_BUFFER && IIO_TRIGGER
+	help
+	  The us_prox_iio.ko module of the Xiaomi taoyao 5.4 kernel (techpack
+	  audio config: MIUS_IIO=m): the platform device us_prox.0 with the
+	  IIO device "distance" (proximity channel, timestamp, kfifo buffer,
+	  trigger, dump_output). It carries its own kfifo buffer, so
+	  IIO_KFIFO_BUF is not needed.
+
+	  Say M for taoyao (taoyao_defconfig).
