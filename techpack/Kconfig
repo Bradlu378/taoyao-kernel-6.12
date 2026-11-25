@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-2.0-only
+menu "Qualcomm techpack drivers"
+
+source "techpack/audio/Kconfig"
+source "techpack/bt/Kconfig"
+source "techpack/bootinfo/Kconfig"
+source "techpack/camera/Kconfig"
+source "techpack/dataipa/Kconfig"
+source "techpack/datarmnet/Kconfig"
+source "techpack/datarmnet-ext/Kconfig"
+source "techpack/display/Kconfig"
+source "techpack/dsp/Kconfig"
+source "techpack/fingerprint/Kconfig"
+source "techpack/graphics/Kconfig"
+source "techpack/nfc/Kconfig"
+source "techpack/sched/Kconfig"
+source "techpack/securemsm/Kconfig"
+source "techpack/touch/Kconfig"
+source "techpack/vibrator/Kconfig"
+source "techpack/video/Kconfig"
+source "techpack/wlan/Kconfig"
+
+endmenu

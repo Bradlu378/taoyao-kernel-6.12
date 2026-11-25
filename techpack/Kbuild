@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-only
+obj-y += audio/ bt/ camera/ dataipa/ datarmnet/ datarmnet-ext/ display/ dsp/ fingerprint/ nfc/ sched/ securemsm/ touch/ vibrator/ video/ wlan/
+obj-$(CONFIG_BOOT_INFO) += bootinfo/
+# Qualcomm's KGSL Kbuild builds msm_kgsl.ko whatever is asked, so the directory is gated here
+obj-$(CONFIG_QCOM_KGSL) += graphics/
