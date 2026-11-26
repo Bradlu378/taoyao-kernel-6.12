@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# NXP TFA9874 smart amplifier driver (tfa98xx_dlkm.ko).
+
+ccflags-y += -I$(srctree)/techpack/audio/include -I$(srctree)/techpack/audio/include/uapi -I$(src)/inc \
+	-include $(srctree)/techpack/audio/config/lahainaautoconf.h
+
+# The TFA9874 has no DSP of its own: the speaker protection algorithm runs on
+# the ADSP as the AFE TFADSP module, reached through the send_tfa_cal_*()
+# helpers of q6afe.c (5.4: TFA_NON_DSP_SOLUTION from asoc/Kbuild).
+ccflags-y += -DTFA_NON_DSP_SOLUTION
+# taoyao behaviour of the 5.4 driver (CONFIG_TARGET_PRODUCT_TAOYAO there):
+# earpiece/speaker switch (spk-sw-gpio) and the "handset" profile handling.
+ccflags-y += -DTFA98XX_TAOYAO
+
+obj-$(CONFIG_SND_SOC_TFA9874) += tfa98xx_dlkm.o
+tfa98xx_dlkm-y := src/tfa98xx.o src/tfa_container.o src/tfa_dsp.o src/tfa_init.o
