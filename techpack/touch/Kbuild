@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# mi_disp_fod.h (FOD local HBM hook into msm_drm.ko) for xiaomi_touch and the touch drivers
+ccflags-y += -I$(srctree)/techpack/display/include
+
+obj-$(CONFIG_TOUCHSCREEN_XIAOMI_TOUCHFEATURE) += xiaomi_touch.o
+xiaomi_touch-y := xiaomi/xiaomi_touch.o
+
+# Module name: goodix_core.ko on taoyao (Xiaomi's stock vendor_boot
+# modules.load), goodix_ts.ko elsewhere (generic SM7325 module name)
+goodix_brl_objs := \
+	goodix_berlin_driver/goodix_ts_core.o \
+	goodix_berlin_driver/goodix_brl_hw.o \
+	goodix_berlin_driver/goodix_cfg_bin.o \
+	goodix_berlin_driver/goodix_ts_utils.o \
+	goodix_berlin_driver/goodix_brl_fwupdate.o \
+	goodix_berlin_driver/goodix_ts_gesture.o \
+	goodix_berlin_driver/goodix_ts_inspect.o \
+	goodix_berlin_driver/goodix_ts_tools.o \
+	goodix_berlin_driver/goodix_brl_spi.o
+ifdef CONFIG_MACH_XIAOMI_TAOYAO
+obj-$(CONFIG_TOUCHSCREEN_GOODIX_BRL) += goodix_core.o
+goodix_core-y := $(goodix_brl_objs)
+else
+obj-$(CONFIG_TOUCHSCREEN_GOODIX_BRL) += goodix_ts.o
+goodix_ts-y := $(goodix_brl_objs)
+endif
+
+obj-$(CONFIG_TOUCHSCREEN_FOCALTECH_3680) += focaltech_touch.o
+focaltech_touch-y := \
+	focaltech_3680/focaltech_core.o \
+	focaltech_3680/focaltech_ex_fun.o \
+	focaltech_3680/focaltech_ex_mode.o \
+	focaltech_3680/focaltech_gesture.o \
+	focaltech_3680/focaltech_esdcheck.o \
+	focaltech_3680/focaltech_point_report_check.o \
+	focaltech_3680/focaltech_test/focaltech_test.o \
+	focaltech_3680/focaltech_test/focaltech_test_ini.o \
+	focaltech_3680/focaltech_test/supported_ic/focaltech_test_ft5662.o \
+	focaltech_3680/focaltech_flash.o \
+	focaltech_3680/focaltech_spi.o

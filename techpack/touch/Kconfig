@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config TOUCHSCREEN_XIAOMI_TOUCHFEATURE
+	tristate "Xiaomi touch interface"
+	depends on m && INPUT
+	help
+	  xiaomi_touch: /dev/xiaomi-touch and the "touch" class
+	  (/sys/class/touch/touch_dev, /proc/last_touch_events) that the
+	  Xiaomi touchfeature HAL, the power HAL (double tap to wake) and the
+	  under-display fingerprint handler (fod_press_status) use. The touch
+	  drivers register their modes with it and report FOD presses, palm
+	  and gestures through it.
+
+config TOUCHSCREEN_GOODIX_BRL
+	tristate "Goodix Berlin touchscreen"
+	depends on m && SPI && DRM && POWER_SUPPLY && QCOM_PANEL_EVENT_NOTIFIER
+	depends on TOUCHSCREEN_XIAOMI_TOUCHFEATURE
+	help
+	  goodix_core: the Goodix Berlin-D touch controller on SPI (GT9916
+	  on taoyao), used by the panels whose ID pins name Goodix.
+
+config TOUCHSCREEN_FOCALTECH_3680
+	tristate "FocalTech 3680 touchscreen"
+	depends on m && SPI && DRM && POWER_SUPPLY && QCOM_PANEL_EVENT_NOTIFIER
+	depends on TOUCHSCREEN_XIAOMI_TOUCHFEATURE
+	help
+	  focaltech_touch: the FocalTech FT3680 touch controller on SPI, used
+	  by the panels whose ID pins name FocalTech.
