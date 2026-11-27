@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config MSM_DRM
+	tristate "Display driver"
+	depends on m && DRM && COMMON_CLK_QCOM && PINCTRL_MSM && SPMI_MSM_PMIC_ARB
+	depends on QCOM_SCM && QCOM_SOCINFO && QCOM_RPMH && QCOM_LLCC && QCOM_PANEL_EVENT_NOTIFIER
+	depends on ION_MSM_HEAPS && QCOM_IOMMU_UTIL && QCOM_LAZY_MAPPING
+	help
+	  msm_drm: the SDE display engine, the DSI panel path and writeback
+	  the vendor composer drives, built with config/taoyaodisp.conf.
+
+config HDCP_QSEECOM
+	bool "msm_hdcp: HDCP manager interface of msm_drm"
+	depends on MSM_DRM
+	default y
+	help
+	  Builds techpack/display/hdcp/msm_hdcp.c into msm_drm, as on the
+	  msm-5.4 kernels (CONFIG_HDCP_QSEECOM=y). It binds the "qcom,msm-hdcp"
+	  DT node and creates class "hdcp" with /dev/msm_hdcp and
+	  /sys/devices/virtual/hdcp/msm_hdcp/{tp,min_level_change}, which the
+	  SM7325 vendor ueventd.rc, init scripts, and
+	  sdm display HAL use. The HDCP 1.x/2.x engines are built only together
+	  with DisplayPort (CONFIG_DRM_MSM_DP).
+
+config MI_DISP
+	bool "Xiaomi mi_disp display features (local HBM, DC, doze brightness, disp_feature)"
+	depends on MSM_DRM
+	default y if MACH_XIAOMI_TAOYAO
+	help
+	  Builds Xiaomi's mi_disp (techpack/display/msm/mi_disp) into msm_drm,
+	  as on Xiaomi's taoyao msm-5.4 kernel: /dev/mi_display/disp_feature
+	  for the displayfeature HAL, the full /sys/class/mi_display/disp-DSI-<n>
+	  attribute set, the local HBM (under-display fingerprint) sequencing
+	  the touch driver requests, DC dimming, doze brightness, the
+	  brightness clone cooling device, the disp_count panel usage
+	  statistics with /sys/hwconf/hw_mon, and the mi,* panel command sets.
+
+	  The panel nodes must describe the Xiaomi features (mi,panel-id, the
+	  DC type and threshold, the local HBM commands): without them the
+	  parser defaults apply, and a DC request from the displayfeature HAL
+	  then drops every backlight level below the default DC threshold.
+
+	  Enabled by default when MACH_XIAOMI_TAOYAO is selected.
+
+config DRM_MSM_NO_MDP_WAKEUP
+	bool
+	depends on MSM_DRM
+	default y if MACH_XIAOMI_TAOYAO
+
+config DRM_SDE_IDLE_TIMEOUT_PROP
+	bool
+	depends on MSM_DRM
+	default y if MACH_XIAOMI_TAOYAO

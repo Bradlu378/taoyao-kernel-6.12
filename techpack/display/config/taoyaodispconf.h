@@ -1,0 +1,10 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+
+#define CONFIG_DRM_MSM 1
+#define CONFIG_DRM_MSM_SDE 1
+#define CONFIG_DRM_MSM_DSI 1
+#define CONFIG_MDSS_HFI_ADAPTER 1
+#define CONFIG_MDSS_HFI 1
+#define CONFIG_DRM_SDE_RSC 1
+#define CONFIG_DRM_SDE_WB 1
+#define CONFIG_DRM_SDE_LAHAINA_UAPI 1
