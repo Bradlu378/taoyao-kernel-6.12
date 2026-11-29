@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# goodix_fod.ko: Xiaomi's taoyao Goodix FOD driver, stock module name
+obj-$(CONFIG_FINGERPRINT_GOODIX_FOD) += goodix_fod.o
+goodix_fod-y := goodix_fod/gf_spi.o goodix_fod/platform.o goodix_fod/netlink.o

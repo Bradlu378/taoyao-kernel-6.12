@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config FINGERPRINT_GOODIX_FOD
+	tristate "Goodix FOD fingerprint sensor (Xiaomi taoyao)"
+	depends on m && INPUT && NET
+	help
+	  goodix_fod: the under-display Goodix sensor driver as Xiaomi ships
+	  it for taoyao (Mi 12 Lite). /dev/goodix_fp and the netlink channel
+	  (protocol 25) the Goodix HAL uses to reset and arm the sensor; the
+	  captures run in TrustZone. The sensor rail ("l11c_vdd-supply", or
+	  "l3c_vdd-supply") is kept on from probe, as on stock.
