@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# taoyao (Mi 12 Lite): Awinic AW86223/AW86224/AW86225 or AW8624 low voltage
+# LRA haptics, port of the taoyao msm-5.4 aw8622x_haptic driver.
+# The module keeps the stock name: taoyao msm-5.4 builds these same three
+# objects as haptic.ko (drivers/input/misc/aw8622x_haptic/Makefile; built in
+# on the stock QGKI kernel, haptic.ko in /vendor/lib/modules/5.4-gki).
+obj-$(CONFIG_AW8622X_HAPTIC) += haptic.o
+haptic-y := aw8622x/aw_haptic.o aw8622x/aw8622x.o aw8622x/aw8624.o

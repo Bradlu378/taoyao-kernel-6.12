@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config AW8622X_HAPTIC
+	tristate "Awinic AW8622x/AW8624 haptic driver (taoyao)"
+	depends on I2C && INPUT && LEDS_CLASS
+	help
+	  aw8622x_haptic: the Awinic AW86223/AW86224/AW86225 and AW8624 LRA
+	  haptic driver of the Xiaomi Mi 12 Lite (taoyao), ported from its
+	  msm-5.4 kernel. It binds "awinic,awinic_haptic" device tree nodes,
+	  probes the AW8624 at the node address and falls back to the AW8622x
+	  address in "aw8622x_i2c_addr", and offers the vibrator through a
+	  force feedback input device ("awinic_haptic" or "aw8624_haptic"),
+	  the "awinic_vibrator" LED class device and sysfs attributes. RAM
+	  and RTP waveforms are loaded with request_firmware().
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called haptic (the stock taoyao msm-5.4 name, see Kbuild).
