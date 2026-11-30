@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# rmnet_shs.ko (5.4: techpack/datarmnet-ext/shs, CONFIG_RMNET_SHS=m): SHS
+# flow steering for the rmnet_data devices, loaded by the vendor netmgrd.rc
+# on persist.vendor.data.shs_ko_load=1 on 5.4. Needs the rmnet core headers;
+# suppress misleading-indentation warnings on vendor sources.
+ccflags-y := -I$(srctree)/techpack/datarmnet/core \
+	     -I$(srctree)/techpack/dataipa/drivers/platform/msm/include \
+	     -I$(srctree)/techpack/dataipa/drivers/platform/msm/include/uapi \
+	     -I$(srctree)/techpack/datarmnet-ext/mem \
+	     -DRMNET_TRACE_INCLUDE_PATH=../../techpack/datarmnet/core \
+	     $(call cc-option,-Wno-misleading-indentation)
+
+obj-$(CONFIG_RMNET_SHS) += rmnet_shs.o
+rmnet_shs-y := rmnet_shs_config.o \
+	       rmnet_shs_main.o \
+	       rmnet_shs_common.o \
+	       rmnet_shs_wq.o \
+	       rmnet_shs_freq.o \
+	       rmnet_shs_wq_mem.o \
+	       rmnet_shs_wq_genl.o \
+	       rmnet_shs_modules.o

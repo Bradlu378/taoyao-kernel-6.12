@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config RMNET_MEM
+	tristate "RmNet MEM support"
+	depends on NET
+	help
+	  Memory module for RmNet driver
+
+config RMNET_OFFLOAD
+	tristate "RmNet offload support"
+	depends on RMNET_CORE
+	help
+	  rmnet_offload.ko of the 5.4 datarmnet-ext (stock taoyao vendor
+	  modules.load): coalesces the TCP and UDP packets of a QMAP
+	  aggregate into GRO/GSO-sized skbs before the rmnet core delivers
+	  them, through the OFFLOAD_INGRESS and OFFLOAD_CHAIN_END hooks of
+	  the rmnet core. The vendor netmgrd.rc loads it on
+	  persist.vendor.data.offload_ko_load=1 (netmgr_config.xml for
+	  lahaina: rmnet_offload 1).
+
+config RMNET_SHS
+	tristate "RmNet SHS driver"
+	depends on RMNET_CORE && RPS
+	help
+	  rmnet_shs.ko of the 5.4 datarmnet-ext (stock taoyao vendor
+	  modules.load): steers the flows of the rmnet_data devices across
+	  CPUs and moves the rmnet_ipa0 processing off a busy CPU, through
+	  the SHS_SKB_ENTRY and SHS_SWITCH hooks of the rmnet core, with
+	  /proc/shs and the RMNET_SHS generic netlink family for shsusrd.
+	  The vendor netmgrd.rc loads it on persist.vendor.data.shs_ko_load=1
+	  (netmgr_config.xml for lahaina: rmnet_shs 1).

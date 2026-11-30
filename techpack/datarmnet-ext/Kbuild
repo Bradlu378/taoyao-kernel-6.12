@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0-only
+ccflags-y += -I$(src)/mem/include/uapi/linux
+
+obj-$(CONFIG_RMNET_MEM) += rmnet_mem.o
+rmnet_mem-y := mem/rmnet_mem_main.o \
+	       mem/rmnet_mem_nl.o \
+	       mem/rmnet_mem_pool.o
+
+# the SHS and offload modules of the 5.4 datarmnet-ext, on the hook
+# interface of this kernel's rmnet core (rmnet_module.h)
+obj-$(CONFIG_RMNET_OFFLOAD) += offload/
+obj-$(CONFIG_RMNET_SHS) += shs/

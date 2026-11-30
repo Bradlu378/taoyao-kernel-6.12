@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# rmnet_offload.ko (5.4: techpack/datarmnet-ext/offload, CONFIG_RMNET_OFFLOAD=m):
+# TCP/UDP coalescing of the QMAP descriptors before they become skbs, loaded
+# by the vendor netmgrd.rc on persist.vendor.data.offload_ko_load=1 on 5.4.
+ccflags-y := -I$(srctree)/techpack/datarmnet/core \
+	     -I$(srctree)/techpack/dataipa/drivers/platform/msm/include \
+	     -I$(srctree)/techpack/dataipa/drivers/platform/msm/include/uapi \
+	     -I$(srctree)/techpack/datarmnet-ext/mem \
+	     -DRMNET_TRACE_INCLUDE_PATH=../../techpack/datarmnet/core \
+	     $(call cc-option,-Wno-misleading-indentation)
+
+obj-$(CONFIG_RMNET_OFFLOAD) += rmnet_offload.o
+rmnet_offload-y := rmnet_offload_state.o \
+		   rmnet_offload_main.o \
+		   rmnet_offload_engine.o \
+		   rmnet_offload_tcp.o \
+		   rmnet_offload_udp.o \
+		   rmnet_offload_stats.o \
+		   rmnet_offload_knob.o
