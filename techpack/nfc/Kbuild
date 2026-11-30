@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0-only
+ccflags-y += -I$(srctree)/techpack/nfc/include/uapi/linux/nfc
+
+# The module keeps the stock taoyao name nfc_i2c.ko (msm-5.4 drivers/nfc/qti,
+# CONFIG_NFC_QTI_I2C, in the stock /vendor/lib/modules/modules.load); it also
+# keeps clear of drivers/nfc/nxp-nci (CONFIG_NFC_NXP_NCI), whose module is
+# called nxp-nci too.
+obj-$(CONFIG_NXP_NFC_I2C) += nfc_i2c.o
+nfc_i2c-y := nfc/ese_cold_reset.o nfc/common.o nfc/common_nxp.o nfc/common_qcom.o nfc/i2c_drv.o
