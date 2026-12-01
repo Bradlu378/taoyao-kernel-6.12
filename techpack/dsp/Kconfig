@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config MSM_CDSP_LOADER
+	tristate "CDSP loader"
+	depends on REMOTEPROC
+	help
+	  Boots the CDSP when userspace writes /sys/kernel/boot_cdsp/boot.
+
+config MSM_ADSPRPC
+	tristate "QTI FastRPC driver"
+	depends on RPMSG && QCOM_SCM && QCOM_SOCINFO && QCOM_PDR_HELPERS && QCOM_RPROC_COMMON
+	help
+	  Provides a communication mechanism that allows clients to
+	  make remote method invocations across processor boundary to
+	  applications/compute DSP processor.
+	  Say M if you want to enable this module.
+
+config MSM_ADSPRPC_STOCK_54_ABI
+	bool
+	depends on MSM_ADSPRPC
+	default y if MACH_XIAOMI_TAOYAO
