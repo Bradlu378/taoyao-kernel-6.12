@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ *
+ * SM7325 + PM7250B thermal cooling maps and BCL thresholds for Xiaomi taoyao.
+ */
+
+#include <dt-bindings/thermal/thermal_qti.h>
+
+&battery_charger {
+	#cooling-cells = <2>;
+};
+
+/*
+ * The CPU pause cooling devices under the msm-5.4 names of the cpu_isolate
+ * cooling devices they replace (the 6.12 names were "thermal-pause-<mask>").
+ */
+&cpu0_pause {
+	qcom,cdev-alias = "cpu-isolate0";
+};
+
+&cpu1_pause {
+	qcom,cdev-alias = "cpu-isolate1";
+};
+
+&cpu2_pause {
+	qcom,cdev-alias = "cpu-isolate2";
+};
+
+&cpu3_pause {
+	qcom,cdev-alias = "cpu-isolate3";
+};
+
+&cpu4_pause {
+	qcom,cdev-alias = "cpu-isolate4";
+};
+
+&cpu5_pause {
+	qcom,cdev-alias = "cpu-isolate5";
+};
+
+&cpu6_pause {
+	qcom,cdev-alias = "cpu-isolate6";
+};
+
+&cpu7_pause {
+	qcom,cdev-alias = "cpu-isolate7";
+};
+
+/*
+ * The PM8350C BCL level trips keep the hysteresis 0 of pm8350c.dtsi, not
+ * the 1 of the 5.4 file. The level sensors read 0 or the status bit, and
+ * the trip sits at 1. msm-5.4 step_wise released a trip once the
+ * temperature was no longer above trip - hysteresis (strict ">"). The 6.12
+ * core only releases it once the temperature is below trip - hysteresis.
+ * With a hysteresis of 1 that is never true for a reading of 0, so the
+ * mitigation (paused cores, CDSP, modem) would never be released.
+ */
+
+/* adc_scaling is the SDAM cell the 5.4 board files define on PMK8350 */
+&pm7250b_bcl {
+	nvmem-cells = <&adc_scaling>;
+	nvmem-cell-names = "adc_scaling";
+};
+
+&bcl_soc {
+	status = "okay";
+};
+
+&thermal_zones {
+	socd {
+		disable-thermal-zone;
+		cooling-maps {
+			socd_apc1 {
+				trip = <&socd_trip>;
+				cooling-device = <&apc1_cluster 2 2>;
+			};
+		};
+	};
+
+	pm7250b-bcl-lvl0 {
+		/* "#thermal-sensors" on 5.4: never registered there */
+		status = "disabled";
+
+		cooling-maps {
+			vbat_cpu4 {
+				trip = <&b_bcl_lvl0>;
+				cooling-device = <&cpu4_pause 1 1>;
+			};
+
+			vbat_cpu5 {
+				trip = <&b_bcl_lvl0>;
+				cooling-device = <&cpu5_pause 1 1>;
+			};
+
+			vbat_cpu6 {
+				trip = <&b_bcl_lvl0>;
+				cooling-device = <&cpu6_pause 1 1>;
+			};
+
+			vbat_cpu7 {
+				trip = <&b_bcl_lvl0>;
+				cooling-device = <&cpu7_pause 1 1>;
+			};
+
+			vbat_cdsp0 {
+				trip = <&b_bcl_lvl0>;
+				cooling-device = <&cdsp_sw 2 2>;
+			};
+
+			vbat_modem0 {
+				trip = <&b_bcl_lvl0>;
+				cooling-device = <&modem_pa 2 2>;
+			};
+
+			vbat_modem1 {
+				trip = <&b_bcl_lvl0>;
+				cooling-device = <&modem_tj 1 1>;
+			};
+		};
+	};
+
+	pm7250b-bcl-lvl1 {
+		/* "#thermal-sensors" on 5.4: never registered there */
+		status = "disabled";
+
+		cooling-maps {
+			vbat_gpu {
+				trip = <&b_bcl_lvl1>;
+				cooling-device = <&msm_gpu THERMAL_MAX_LIMIT
+							THERMAL_MAX_LIMIT>;
+			};
+
+			vbat_cdsp1 {
+				trip = <&b_bcl_lvl1>;
+				cooling-device = <&cdsp_sw 4 4>;
+			};
+
+			vbat_modem2 {
+				trip = <&b_bcl_lvl1>;
+				cooling-device = <&modem_tj 3 3>;
+			};
+		};
+	};
+
+	pm7250b-bcl-lvl2 {
+		/* "#thermal-sensors" on 5.4: never registered there */
+		status = "disabled";
+
+		cooling-maps {
+			vbat_cdsp2 {
+				trip = <&b_bcl_lvl2>;
+				cooling-device = <&cdsp_sw THERMAL_MAX_LIMIT
+							THERMAL_MAX_LIMIT>;
+			};
+		};
+	};
+
+	pm8350c-bcl-lvl0 {
+		disable-thermal-zone;
+		cooling-maps {
+			vph_apc1 {
+				trip = <&c_bcl_lvl0>;
+				cooling-device = <&apc1_cluster 2 2>;
+			};
+
+			vph_cdsp0 {
+				trip = <&c_bcl_lvl0>;
+				cooling-device = <&cdsp_sw 2 2>;
+			};
+
+			vph_modem0 {
+				trip = <&c_bcl_lvl0>;
+				cooling-device = <&modem_pa 2 2>;
+			};
+
+			vph_modem1 {
+				trip = <&c_bcl_lvl0>;
+				cooling-device = <&modem_tj 1 1>;
+			};
+		};
+	};
+
+	pm8350c-bcl-lvl1 {
+		disable-thermal-zone;
+		cooling-maps {
+			vph_gpu {
+				trip = <&c_bcl_lvl1>;
+				cooling-device = <&msm_gpu 1 1>;
+			};
+
+			vph_cdsp1 {
+				trip = <&c_bcl_lvl1>;
+				cooling-device = <&cdsp_sw 4 4>;
+			};
+
+			vph_modem2 {
+				trip = <&c_bcl_lvl1>;
+				cooling-device = <&modem_tj 3 3>;
+			};
+		};
+	};
+
+	pm8350c-bcl-lvl2 {
+		disable-thermal-zone;
+		cooling-maps {
+			vph_cdsp2 {
+				trip = <&c_bcl_lvl2>;
+				cooling-device = <&cdsp_sw THERMAL_MAX_LIMIT
+							THERMAL_MAX_LIMIT>;
+			};
+		};
+	};
+
+	pm7250b_tz {
+		cooling-maps {
+			battery_cdev {
+				trip = <&pm7250b_trip0>;
+				cooling-device = <&battery_charger THERMAL_MAX_LIMIT
+							THERMAL_MAX_LIMIT>;
+			};
+		};
+	};
+
+	pm7325_tz {
+		cooling-maps {
+			pm7325_gpu {
+				trip = <&pm7325_trip0>;
+				cooling-device = <&msm_gpu 1 THERMAL_MAX_LIMIT>;
+			};
+
+			pm7325_cpu4 {
+				trip = <&pm7325_trip0>;
+				cooling-device = <&cpu4_pause 1 1>;
+			};
+
+			pm7325_cpu5 {
+				trip = <&pm7325_trip0>;
+				cooling-device = <&cpu5_pause 1 1>;
+			};
+
+			pm7325_cpu6 {
+				trip = <&pm7325_trip0>;
+				cooling-device = <&cpu6_pause 1 1>;
+			};
+
+			pm7325_cpu7 {
+				trip = <&pm7325_trip0>;
+				cooling-device = <&cpu7_pause 1 1>;
+			};
+		};
+	};
+
+	pm8350c_tz {
+		cooling-maps {
+			pm8350c_gpu {
+				trip = <&pm8350c_trip0>;
+				cooling-device = <&msm_gpu 1 THERMAL_MAX_LIMIT>;
+			};
+
+			pm8350c_mdm {
+				trip = <&pm8350c_trip0>;
+				cooling-device = <&modem_tj THERMAL_MAX_LIMIT
+							THERMAL_MAX_LIMIT>;
+			};
+
+			pm8350c_nsp {
+				trip = <&pm8350c_trip0>;
+				cooling-device = <&cdsp_sw THERMAL_MAX_LIMIT
+							THERMAL_MAX_LIMIT>;
+			};
+		};
+	};
+};

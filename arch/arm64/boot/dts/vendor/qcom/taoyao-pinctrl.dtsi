@@ -1,0 +1,332 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Xiaomi 12 Lite (taoyao) TLMM pin configuration.
+ */
+
+&tlmm {
+	/* TrustZone-owned TLMM lines (QUP SE8/SE12/SE14) */
+	qcom,gpios-reserved = <32 33 48 49 50 51 56 57 58 59>;
+
+	/* SBU UART switch enable, used by the audio overlay (msm_cdc_pinctrl@91) */
+	sbu_uart_en_ctrl {
+		sbu_uart_en_idle: uart_audio_en_idle {
+			mux {
+				pins = "gpio91";
+				function = "gpio";
+			};
+
+			config {
+				pins = "gpio91";
+				drive-strength = <2>;
+				bias-pull-down;
+				output-low;
+			};
+		};
+
+		sbu_uart_en_active: uart_audio_en_active {
+			mux {
+				pins = "gpio91";
+				function = "gpio";
+			};
+
+			config {
+				pins = "gpio91";
+				drive-strength = <2>;
+				bias-disable;
+				output-high;
+			};
+		};
+	};
+
+	/* TOP speaker amplifier (TFA98xx @0x34) interrupt */
+	smartpa_top_int_active: smartpa_top_int_active {
+		/* active state */
+		mux {
+			pins = "gpio102";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio102";
+			drive-strength = <2>; /* 2 MA */
+			bias-pull-up;
+			input-enable;
+		};
+	};
+
+	smartpa_top_int_suspend: smartpa_top_int_suspend {
+		/* sleep state */
+		mux {
+			pins = "gpio102";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio102";
+			drive-strength = <2>; /* 2 MA */
+			bias-pull-up;
+			input-enable;
+		};
+	};
+
+	/* TOP speaker amplifier reset */
+	smartpa_enable_top_active: smartpa_enable_top_active {
+		/* active state */
+		mux {
+			pins = "gpio2";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio2";
+			drive-strength = <2>;
+			bias-disable;
+			output-low;
+		};
+	};
+
+	smartpa_enable_top_suspend: smartpa_enable_top_suspend {
+		/* sleep state */
+		mux {
+			pins = "gpio2";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio2";
+			drive-strength = <2>;
+			bias-disable;
+			output-low;
+		};
+	};
+
+	/* BOTTOM speaker amplifier (TFA98xx @0x35) interrupt */
+	smartpa_bot_int_active: smartpa_bot_int_active {
+		/* active state */
+		mux {
+			pins = "gpio45";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio45";
+			drive-strength = <2>; /* 2 MA */
+			bias-pull-up;
+			input-enable;
+		};
+	};
+
+	smartpa_bot_int_suspend: smartpa_bot_int_suspend {
+		/* sleep state */
+		mux {
+			pins = "gpio45";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio45";
+			drive-strength = <2>; /* 2 MA */
+			bias-pull-up;
+			input-enable;
+		};
+	};
+
+	/* BOTTOM speaker amplifier reset */
+	smartpa_enable_bot_active: smartpa_enable_bot_active {
+		/* active state */
+		mux {
+			pins = "gpio6";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio6";
+			drive-strength = <2>;
+			bias-disable;
+			output-low;
+		};
+	};
+
+	smartpa_enable_bot_suspend: smartpa_enable_bot_suspend {
+		/* sleep state */
+		mux {
+			pins = "gpio6";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio6";
+			drive-strength = <2>;
+			bias-disable;
+			output-low;
+		};
+	};
+
+	/* Antenna test-mode detect inputs of md_testing_mode */
+	md_mode_ctrl_irq {
+		ant5_ctrl_irq: ant5_ctrl_irq {
+			mux {
+				pins = "gpio129";
+				function = "gpio";
+			};
+
+			config {
+				pins = "gpio129";
+				drive-strength = <2>;
+				bias-disable;
+				input-enable;
+			};
+		};
+
+		ant10_ctrl_irq: ant10_ctrl_irq {
+			mux {
+				pins = "gpio123";
+				function = "gpio";
+			};
+
+			config {
+				pins = "gpio123";
+				drive-strength = <2>;
+				bias-disable;
+				input-enable;
+			};
+		};
+	};
+
+	/* Haptics and touch SPI TLMM states */
+
+	/* AW86224_RESET_N */
+	awinic_gpio_reset: awinic_gpio_reset {
+		mux {
+			pins = "gpio35";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio35";
+			drive-strength = <2>;
+			bias-disable;
+			output-low;
+		};
+	};
+
+	/* AW8624_RESET_N, state device active */
+	awinic_gpio_reset_output_high: awinic_gpio_reset_output_high {
+		mux {
+			pins = "gpio35";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio35";
+			drive-strength = <2>;
+			bias-disable;
+			output-high;
+		};
+	};
+
+	/* AW86224_INTERRUPT_N */
+	awinic_gpio_int: awinic_gpio_int {
+		mux {
+			pins = "gpio18";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio18";
+			drive-strength = <2>;
+			bias-pull-up;
+			input-enable;
+		};
+	};
+
+	/* Touch SPI (QUP SE13) sleep states */
+	taoyao_se13_spi_sleep: taoyao_se13_spi_sleep {
+		mux {
+			pins = "gpio52", "gpio53",
+					"gpio54";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio52", "gpio53",
+					"gpio54";
+			drive-strength = <6>;
+			bias-disable;
+		};
+	};
+
+	qupv3_se13_spi_sleep_cs: qupv3_se13_spi_sleep_cs {
+		mux {
+			pins = "gpio55";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio55";
+			drive-strength = <6>;
+			bias-disable;
+			output-high;
+		};
+	};
+
+	/* Display reset and TE TLMM states */
+
+	/* Panel reset */
+	pmx_sde: pmx_sde {
+		sde_dsi_active: sde_dsi_active {
+			mux {
+				pins = "gpio44";
+				function = "gpio";
+			};
+
+			config {
+				pins = "gpio44";
+				drive-strength = <8>;   /* 8 mA */
+				bias-disable;           /* no pull */
+			};
+		};
+
+		sde_dsi_suspend: sde_dsi_suspend {
+			mux {
+				pins = "gpio44";
+				function = "gpio";
+			};
+
+			config {
+				pins = "gpio44";
+				drive-strength = <2>;   /* 2 mA */
+				bias-pull-down;         /* PULL DOWN */
+			};
+		};
+	};
+
+	/* Panel TE (vsync) */
+	pmx_sde_te: pmx_sde_te {
+		sde_te_active: sde_te_active {
+			mux {
+				pins = "gpio80";
+				function = "mdp_vsync";
+			};
+
+			config {
+				pins = "gpio80";
+				drive-strength = <2>;   /* 2 mA */
+				bias-pull-down;         /* PULL DOWN */
+			};
+		};
+
+		sde_te_suspend: sde_te_suspend {
+			mux {
+				pins = "gpio80";
+				function = "mdp_vsync";
+			};
+
+			config {
+				pins = "gpio80";
+				drive-strength = <2>;   /* 2 mA */
+				bias-pull-down;         /* PULL DOWN */
+			};
+		};
+	};
+};

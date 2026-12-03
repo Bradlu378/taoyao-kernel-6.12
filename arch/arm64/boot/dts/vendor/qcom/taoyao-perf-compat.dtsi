@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Legacy cpu-cpu-llcc-bw and cpu-llcc-ddr-bw devfreq nodes backed by bus_dcvs
+ * floor votes for vendor PowerHAL / perf HAL compatibility.
+ */
+
+/* 5.4 yupik.dtsi MHZ_TO_MBPS, BW_OPP_ENTRY and BW_OPP_ENTRY_DDR */
+#define TAOYAO_MHZ_TO_MBPS(mhz, w) ((mhz * 1000000 * w) / (1024 * 1024))
+#define TAOYAO_BW_OPP(mhz, w) opp-mhz {					\
+		opp-hz = /bits/ 64 <TAOYAO_MHZ_TO_MBPS(mhz, w)>; }
+#define TAOYAO_BW_OPP_DDR(mhz, w, ddrtype) opp-mhz {			\
+		opp-hz = /bits/ 64 <TAOYAO_MHZ_TO_MBPS(mhz, w)>;		\
+		opp-supported-hw = <ddrtype>; }
+
+&soc {
+	taoyao_llcc_bw_opp_table: taoyao-llcc-bw-opp-table {
+		compatible = "operating-points-v2";
+		TAOYAO_BW_OPP(  150, 16); /*  2288 MB/s */
+		TAOYAO_BW_OPP(  300, 16); /*  4577 MB/s */
+		TAOYAO_BW_OPP(  466, 16); /*  7110 MB/s */
+		TAOYAO_BW_OPP(  600, 16); /*  9155 MB/s */
+		TAOYAO_BW_OPP(  806, 16); /* 12298 MB/s */
+		TAOYAO_BW_OPP(  933, 16); /* 14236 MB/s */
+		TAOYAO_BW_OPP( 1066, 16); /* 16265 MB/s */
+	};
+
+	/* opp-supported-hw: BIT(ddr_device_type), 7 LPDDR4X, 8 LPDDR5 */
+	taoyao_ddr_bw_opp_table: taoyao-ddr-bw-opp-table {
+		compatible = "operating-points-v2";
+		TAOYAO_BW_OPP_DDR(  200, 4, 0x180); /*   762 MB/s */
+		TAOYAO_BW_OPP_DDR(  451, 4, 0x180); /*  1720 MB/s */
+		TAOYAO_BW_OPP_DDR(  547, 4, 0x180); /*  2086 MB/s */
+		TAOYAO_BW_OPP_DDR(  681, 4, 0x180); /*  2597 MB/s */
+		TAOYAO_BW_OPP_DDR(  768, 4, 0x180); /*  2929 MB/s */
+		TAOYAO_BW_OPP_DDR( 1017, 4,  0x80); /*  3879 MB/s */
+		TAOYAO_BW_OPP_DDR( 1353, 4,  0x80); /*  5161 MB/s */
+		TAOYAO_BW_OPP_DDR( 1555, 4, 0x180); /*  5931 MB/s */
+		TAOYAO_BW_OPP_DDR( 1708, 4, 0x180); /*  6515 MB/s */
+		TAOYAO_BW_OPP_DDR( 2092, 4, 0x180); /*  7980 MB/s */
+		TAOYAO_BW_OPP_DDR( 2133, 4,  0x80); /*  8136 MB/s */
+		TAOYAO_BW_OPP_DDR( 2736, 4, 0x100); /* 10437 MB/s */
+		TAOYAO_BW_OPP_DDR( 3196, 4, 0x100); /* 12191 MB/s */
+	};
+
+	/* CPU <-> LLCC (gem_noc APPSS_PROC -> LLCC on 5.4) */
+	qcom,cpu-cpu-llcc-bw {
+		compatible = "xiaomi,taoyao-bw-compat";
+		qcom,dcvs-hw-type = <1>;	/* DCVS_LLCC */
+		qcom,bus-width = <16>;
+		operating-points-v2 = <&taoyao_llcc_bw_opp_table>;
+	};
+
+	/* LLCC <-> DDR (mc_virt LLCC -> EBI1 on 5.4) */
+	qcom,cpu-llcc-ddr-bw {
+		compatible = "xiaomi,taoyao-bw-compat";
+		qcom,dcvs-hw-type = <0>;	/* DCVS_DDR */
+		qcom,bus-width = <4>;
+		operating-points-v2 = <&taoyao_ddr_bw_opp_table>;
+	};
+};

@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Xiaomi 12 Lite (taoyao) audio topology: WCD937x, Bolero, NXP TFA9873 (0x34)
+ * + TFA9874 (0x35) speaker amplifiers on Primary MI2S, and FSA4480 Type-C switch.
+ */
+
+#include "yupik-audio-overlay.dtsi"
+
+/* Primary MI2S, the speaker amplifier interface: playback on SD1 */
+&dai_mi2s0_rx {
+	qcom,msm-mi2s-lines = <2>;
+};
+
+/* Speaker amplifier I/V feedback on Primary MI2S SD0. */
+&dai_mi2s0_tx {
+	qcom,msm-mi2s-lines = <1>;
+};
+
+/* Secondary MI2S unused on taoyao */
+&cdc_sec_mi2s_gpios {
+	status = "disabled";
+};
+
+&dai_mi2s1_rx {
+	qcom,msm-mi2s-lines = <1>;
+};
+
+&dai_mi2s1_tx {
+	qcom,msm-mi2s-lines = <0>;
+};
+
+&yupik_snd {
+	qcom,model = "lahaina-yupikidp-snd-card";
+	qcom,msm-mi2s-master = <1>, <1>, <1>, <1>, <1>, <1>;
+	qcom,wcn-btfm = <1>;
+	qcom,mi2s-audio-intf = <1>;
+	qcom,ext-disp-audio-rx = <0>;
+	qcom,afe-rxtx-lb = <0>;
+	qcom,audio-routing =
+		"AMIC1", "Analog Mic1",
+		"Analog Mic1", "MIC BIAS1",
+		"AMIC2", "Analog Mic2",
+		"Analog Mic2", "MIC BIAS2",
+		"AMIC3", "Analog Mic3",
+		"Analog Mic3", "MIC BIAS3",
+		"AMIC4", "Analog Mic4",
+		"Analog Mic4", "MIC BIAS3",
+		"IN1_HPHL", "HPHL_OUT",
+		"IN2_HPHR", "HPHR_OUT",
+		"IN3_AUX", "AUX_OUT",
+		"RX_TX DEC0_INP", "TX DEC0 MUX",
+		"RX_TX DEC1_INP", "TX DEC1 MUX",
+		"RX_TX DEC2_INP", "TX DEC2 MUX",
+		"RX_TX DEC3_INP", "TX DEC3 MUX",
+		"TX SWR_INPUT", "WCD_TX_OUTPUT",
+		"VA SWR_INPUT", "VA_SWR_CLK",
+		"VA SWR_INPUT", "WCD_TX_OUTPUT",
+		"VA_AIF1 CAP", "VA_SWR_CLK",
+		"VA_AIF2 CAP", "VA_SWR_CLK",
+		"VA_AIF3 CAP", "VA_SWR_CLK";
+
+	/* USB-C headset: no mechanical jack switches, the FSA4480 does it */
+	qcom,msm-mbhc-hphl-swh = <0>;
+	qcom,msm-mbhc-gnd-swh = <0>;
+	qcom,msm-mbhc-usbc-audio-supported = <1>;
+	fsa4480-i2c-handle = <&fsa4480>;
+
+	qcom,wsa-max-devs = <0>;
+	qcom,swr-dmic-max-devs = <0>;
+
+	qcom,pri-mi2s-gpios = <&cdc_pri_mi2s_gpios>;
+	qcom,uart-audio-sw-gpio = <&sbu_uart_en>;
+
+	asoc-codec = <&stub_codec>, <&bolero>,
+		     <&wcd937x_codec>, <&swr_haptics>,
+		     <&wsa883x_0222>,
+		     <&taoyao_tfa98xx_top>, <&taoyao_tfa98xx_bot>;
+	asoc-codec-names = "msm-stub-codec.1", "bolero_codec",
+			   "wcd937x_codec", "swr-haptics",
+			   "wsa-codec2",
+			   "tfa98xx.1-0034", "tfa98xx.1-0035";
+	qcom,msm_audio_ssr_devs = <&audio_apr>, <&q6core>, <&lpi_tlmm>,
+				  <&bolero>;
+};
+
+/* taoyao has a WCD937x: the WCD938x path stays off */
+&wcd938x_rx_slave {
+	status = "disabled";
+};
+
+&wcd938x_tx_slave {
+	status = "disabled";
+};
+
+&wcd938x_codec {
+	status = "disabled";
+};
+
+&wcd937x_codec {
+	status = "okay";
+	/* WCD937x TX slave port <offset1 lane> mapping for 9.6/4.8/1.2/0.6 MHz clocks. */
+	qcom,swr-tx-port-params =
+		<OFFSET1_VAL1 LANE0>, <OFFSET1_VAL0 LANE1>, <OFFSET1_VAL2 LANE0>, <OFFSET1_VAL2 LANE0>, /* UC0 9.6 MHz */
+		<OFFSET1_VAL1 LANE0>, <OFFSET1_VAL0 LANE1>, <OFFSET1_VAL2 LANE0>, <OFFSET1_VAL2 LANE0>, /* UC1 4.8 MHz */
+		<OFFSET1_VAL1 LANE0>, <OFFSET1_VAL0 LANE1>, <OFFSET1_VAL2 LANE0>, <OFFSET1_VAL2 LANE0>, /* UC2 1.2 MHz */
+		<OFFSET1_VAL1 LANE0>, <OFFSET1_VAL0 LANE1>, <OFFSET1_VAL2 LANE0>, <OFFSET1_VAL2 LANE0>; /* UC3 0.6 MHz */
+	qcom,cdc-micbias1-mv = <2750>;
+	qcom,cdc-micbias2-mv = <2750>;
+	qcom,cdc-micbias3-mv = <2750>;
+	qcom,cdc-micbias4-mv = <2750>;
+};
+
+&wcd937x_rx_slave {
+	status = "okay";
+};
+
+&wcd937x_tx_slave {
+	status = "okay";
+};
+
+/* No WSA883x speakers: the TFA98xx amplifiers drive both speakers */
+&wsa_swr_gpios {
+	status = "disabled";
+};
+
+&wsa_spkr_en1 {
+	status = "disabled";
+};
+
+&wsa_spkr_en2 {
+	status = "disabled";
+};
+
+&bolero {
+	qcom,num-macros = <3>;
+};
+
+&wsa_macro {
+	status = "disabled";
+};
+
+&soc {
+	/*
+	 * Primary MI2S lines (gpio97..100) shared by PRI_MI2S_RX (TFA9873/TFA9874
+	 * playback + handset) and PRI_MI2S_TX (I/V feedback). Managed via
+	 * msm-cdc-pinctrl under mi2s_intf_conf[PRIM_MI2S].ref_cnt in lahaina.c
+	 * so 6.12 ASoC component PM on dai_mi2s0_tx cannot sleep SCK/WS/SD1
+	 * when TX is closed or shuts down before RX.
+	 */
+	cdc_pri_mi2s_gpios: msm_cdc_pinctrl_pri {
+		compatible = "qcom,msm-cdc-pinctrl";
+		pinctrl-names = "aud_active", "aud_sleep";
+		pinctrl-0 = <&pri_mi2s_sck_active &pri_mi2s_ws_active
+			     &pri_mi2s_sd0_active &pri_mi2s_sd1_active>;
+		pinctrl-1 = <&pri_mi2s_sck_sleep &pri_mi2s_ws_sleep
+			     &pri_mi2s_sd0_sleep &pri_mi2s_sd1_sleep>;
+		#gpio-cells = <0>;
+	};
+};
+
+/* Primary MI2S SD0 (gpio98) is an input from TFA9874 DATAO; clear output-high */
+&pri_mi2s_sd0_active {
+	config {
+		/delete-property/ output-high;
+	};
+};
+
+&soc {
+
+	/*
+	 * USB-C SBU UART switch enable (gpio91). msm-cdc-pinctrl sets the
+	 * aud_sleep state (low) at probe, which keeps the SBU lines off the
+	 * debug UART.
+	 */
+	sbu_uart_en: msm_cdc_pinctrl@91 {
+		compatible = "qcom,msm-cdc-pinctrl";
+		pinctrl-names = "aud_active", "aud_sleep";
+		pinctrl-0 = <&sbu_uart_en_active>;
+		pinctrl-1 = <&sbu_uart_en_idle>;
+		#gpio-cells = <0>;
+	};
+};
+
+/* FSA4480 Type-C analog audio switch */
+&qupv3_se1_i2c {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	fsa4480: fsa4480@42 {
+		compatible = "qcom,fsa4480-i2c";
+		reg = <0x42>;
+	};
+};
+
+/* Dual NXP TFA9874 speaker amplifiers (0x34 top, 0x35 bottom) */
+&qupv3_se3_i2c {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	/* Top speaker amplifier; GPIO 101 selects speaker/receiver switch */
+	taoyao_tfa98xx_top: tfa98xx@34 {
+		compatible = "nxp,tfa98xx";
+		reg = <0x34>;
+		reset-gpio = <&tlmm 2 0>;
+		irq-gpio = <&tlmm 102 0>;
+		spk-sw-gpio = <&tlmm 101 0>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <102 0>;
+		interrupt-names = "smartpa_irq";
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&smartpa_top_int_active &smartpa_enable_top_active>;
+		pinctrl-1 = <&smartpa_top_int_suspend &smartpa_enable_top_suspend>;
+		status = "okay";
+	};
+
+	/* Bottom speaker amplifier */
+	taoyao_tfa98xx_bot: tfa98xx@35 {
+		compatible = "nxp,tfa98xx";
+		reg = <0x35>;
+		reset-gpio = <&tlmm 6 0>;
+		irq-gpio = <&tlmm 45 0>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <45 0>;
+		interrupt-names = "smartpa_irq";
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&smartpa_bot_int_active &smartpa_enable_bot_active>;
+		pinctrl-1 = <&smartpa_bot_int_suspend &smartpa_enable_bot_suspend>;
+		status = "okay";
+	};
+};

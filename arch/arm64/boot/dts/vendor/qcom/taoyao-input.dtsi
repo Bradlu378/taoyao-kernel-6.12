@@ -1,0 +1,325 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Xiaomi 12 Lite (taoyao) input, touch, UDFPS, NFC, IR, and haptics devices.
+ */
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+
+&soc {
+	gpio_keys {
+		compatible = "gpio-keys";
+		label = "gpio-keys";
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&key_vol_up_default>;
+
+		vol_up {
+			label = "volume_up";
+			gpios = <&pm7325_gpios 6 GPIO_ACTIVE_LOW>;
+			linux,input-type = <1>;
+			linux,code = <KEY_VOLUMEUP>;
+			gpio-key,wakeup;
+			debounce-interval = <32>;
+			linux,can-disable;
+		};
+	};
+
+	/* /dev/xiaomi-touch and the touch class; the touch drivers register with it */
+	xiaomi_touch {
+		compatible = "xiaomi-touch";
+		status = "okay";
+		touch,name = "xiaomi-touch";
+	};
+
+	/* Optical under-display Goodix fingerprint sensor (TZ SPI, HLOS IRQ/reset) */
+	fingerprint_goodix {
+		compatible = "goodix,fingerprint";
+		l11c_vdd-supply = <&L3C>;
+		goodix,gpio-reset = <&tlmm 43 0x0>;
+		goodix,gpio-irq = <&tlmm 34 0x0>;
+		status = "okay";
+	};
+};
+
+/* SE13 is the touch SPI bus; its I2C function stays off */
+&qupv3_se13_i2c {
+	status = "disabled";
+};
+
+&qupv3_se13_spi {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+	qcom,rt;
+	pinctrl-1 = <&taoyao_se13_spi_sleep &qupv3_se13_spi_sleep_cs>;
+
+	/* Dual-source SPI touch node arbitrated via GPIO 96 (high: Goodix, low: FocalTech) */
+	taoyao_touch: xiaomi_l9_touch@0 {
+		compatible = "goodix,brl-d", "focaltech,3680-spi";
+		reg = <0>;
+		spi-max-frequency = <5000000>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <81 0x2802>;
+		xiaomi,panel-id-gpios = <&tlmm 96 GPIO_ACTIVE_HIGH>;
+
+		/*
+		 * Both drivers follow the panel through the panel event
+		 * notifier, so they need the panels; probe defers until the
+		 * DSI panel in use has registered.
+		 */
+		qcom,display-panels = <&dsi_l9_36_02_0b_dsc_cmd &dsi_l9_42_02_0a_dsc_cmd>;
+
+		/* Goodix GT9916 (Berlin-D) */
+		goodix,irq-gpio = <&tlmm 81 0x2802>;
+		goodix,reset-gpio = <&tlmm 105 0x00>;
+		goodix,irq-flags = <2>;
+		/* the controller reports ten times the 1080x2400 panel resolution */
+		goodix,panel-max-x = <10800>;
+		goodix,panel-max-y = <24000>;
+		goodix,panel-max-w = <255>;
+		goodix,panel-max-p = <4096>;
+		goodix,firmware-name = "goodix_firmware_l9.bin";
+		goodix,config-name = "goodix_cfg_group_l9.bin";
+		/* 2-byte gesture command (double-tap and single-tap masks) */
+		goodix,two-byte-gesture-cmd;
+		/* xiaomi_touch resolution_factor: x10 coordinates, as the FocalTech panel */
+		goodix,super-resolution-factor = <10>;
+		goodix,sleep-enable;
+		goodix,avdd-name = "avdd";
+		goodix,iovdd-name = "vdd";
+		avdd-supply = <&L7C>;
+		vdd-supply = <&L2C>;
+
+		/* FocalTech FT3680 */
+		iovdd-supply = <&L2C>;
+		focaltech,reset-gpio = <&tlmm 105 0x00>;
+		focaltech,irq-gpio = <&tlmm 81 0x2808>;
+		focaltech,max-touch-number = <10>;
+		focaltech,display-coords = <0 0 10800 24000>;
+		focaltech,super-resolution-factors = <10>;
+		focaltech,sr-low-bits-in-pressure;
+		focaltech,firmware-name = "focaltech_ts_fw.bin";
+		/*
+		 * No focaltech,touch-{def,range,expert}-array: they tune
+		 * the 0xC1 game-mode parameter block, while 0xC1 is the cover mode
+		 * register in taoyao's firmware. Without them the driver never
+		 * sends that block.
+		 */
+	};
+};
+
+/* NXP SN100U NFC controller */
+&qupv3_se4_i2c {
+	status = "okay";
+	qcom,clk-freq-out = <1000000>;
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	nq@28 {
+		compatible = "qcom,sn-nci";
+		reg = <0x28>;
+		qcom,sn-irq = <&tlmm 41 0x00>;
+		qcom,sn-ven = <&tlmm 38 0x00>;
+		qcom,sn-firm = <&tlmm 40 0x00>;
+		qcom,sn-clkreq = <&tlmm 39 0x00>;
+		qcom,sn-vdd-1p8-supply = <&L18B>;
+		qcom,sn-vdd-1p8-voltage = <1800000 1800000>;
+		qcom,sn-vdd-1p8-current = <157000>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <41 0>;
+		interrupt-names = "nfc_irq";
+		pinctrl-names = "nfc_active", "nfc_suspend";
+		pinctrl-0 = <&nfc_int_active &nfc_enable_active>;
+		pinctrl-1 = <&nfc_int_suspend &nfc_enable_suspend>;
+	};
+};
+
+/* IR blaster LED on the SE15 MOSI line, mainline ir-spi (/dev/lirc0) */
+&qupv3_se15_spi {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	ir-spi@0 {
+		compatible = "ir-spi-led";
+		reg = <0>;
+		spi-max-frequency = <19200000>;
+		status = "okay";
+	};
+};
+
+/* Awinic AW8622x / AW8624 LRA haptics */
+&qupv3_se9_i2c {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	awinic_haptic@5a {
+		compatible = "awinic,awinic_haptic";
+		reg = <0x5A>;
+		aw8622x_i2c_addr = <0x58>;
+		reset-gpio = <&tlmm 35 0>;
+		irq-gpio = <&tlmm 18 0>;
+		pinctrl-names = "awinic_reset_reset", "awinic_reset_active",
+				"awinic_interrupt_active";
+		pinctrl-0 = <&awinic_gpio_reset>;
+		pinctrl-1 = <&awinic_gpio_reset_output_high>;
+		pinctrl-2 = <&awinic_gpio_int>;
+		/*---------------------aw8624_dts_info---------------------*/
+		aw8624_vib_f0_pre = <2050>;
+		aw8624_vib_f0_cali_percen = <7>;
+		aw8624_vib_cont_drv_lev = <106>;
+		aw8624_vib_cont_drv_lvl_ov = <155>;
+		aw8624_vib_cont_td = <0xF06C>;
+		aw8624_vib_cont_zc_thr = <0x08F8>;
+		aw8624_vib_cont_num_brk = <3>;
+		aw8624_vib_f0_coeff = <260>; /* Don't modify it */
+		aw8624_vib_duration_time = <15 60 0 0 0>;
+		aw8624_vib_brake_ram_config = <1 1 90 60 20 3 1 3 1 1 90 60 30 5 1 3 0 0 50 40 25 0 5 3>;
+		aw8624_vib_brake_cont_config = <1 1 90 42 20 5 2 2 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0>;
+		aw8624_vib_f0_trace_parameter = <9 5 1 15>;
+		aw8624_vib_bemf_config = <0 8 3 0xf8>;
+		aw8624_vib_sw_brake = <0x2c>;
+		aw8624_vib_wavseq = <0 1 1 2 0 0 0 0 0 0 0 0 0 0 0 0>; /* wavseq1-seq8 0x07-0x0E */
+		aw8624_vib_wavloop = <0 6 1 15 0 0 0 0 0 0>; /* loop1-mainloop 0x0f-0x13 */
+		aw8624_vib_td_brake = <42720 42720 42720>; /* level0 level1 level2 */
+		aw8624_vib_tset = <0x11>;
+		aw8624_vib_func_parameter1 = <1>;
+		aw8624_vib_gain_flag = <1>;
+		aw8624_vib_r_spare = <0x68>;
+		aw8624_vib_bstdbg = <0x30 0xeb 0xd4 0 0 0>;
+		/*---------------------aw8622x_dts_info---------------------*/
+		aw8622x_vib_mode = <0>; /* mode: RAM mode->0; CONT mode->1 */
+		aw8622x_vib_f0_pre = <2050>;
+		aw8622x_vib_f0_cali_percen = <7>;
+		aw8622x_vib_cont_drv1_lvl = <0x7F>;
+		aw8622x_vib_cont_drv2_lvl = <0x36>;
+		aw8622x_vib_cont_brk_time = <0x06>;
+		aw8622x_vib_cont_tset = <0x06>;
+		aw8622x_vib_cont_bemf_set = <0x02>;
+		aw8622x_vib_cont_drv_width = <0x6A>;
+		aw8622x_vib_cont_wait_num = <0x06>;
+		aw8622x_vib_cont_brk_gain = <0x08>;
+		aw8622x_vib_cont_drv1_time = <0x04>;
+		aw8622x_vib_cont_drv2_time = <0x14>;
+		aw8622x_vib_cont_track_margin = <0x12>;
+		aw8622x_vib_sine_array = <0x05 0xB2 0xFF 0xEF>; /* SIN_H SIN_L COS_H COS_L */
+		aw8622x_vib_d2s_gain = <0x05>;
+		aw8622x_vib_prctmode = <0x2D 0x3E 0x3F>;
+		/*---------------------common_dts_info---------------------*/
+		vib_effect_id_boundary = <10>;
+		vib_effect_max = <193>;
+		vib_rtp_time = <20 20 20 20 40 20 20 20 20 20
+				20 20 20 20 20 20 20 20 20 20
+				20 24058 11520 14770 40341 22060 16745 15166 10590 17260
+				16923 16000 9920 14420 12000 18000 7860 19400 12600 31992
+				18581 30093 39836 19500 8530 9692 2000 16820 18782 14223
+				1034 1161 2096 874 1606 795 1788 859 1260 1668
+				2254 1852 5126 1931 1204 890 1803 1822 1325 2607
+				1015 890 208 676 679 850 357 380 1140 457
+				1176 1400 328 1500 100 150 100 341 100 249
+				704 100 1000 479 100 1 1089 1 2103 23181
+				1 620 100 466 178 1 100 785 124 140
+				414 97 39 462 165 152 295 1 64 4088
+				965 931 308 3584 4583 4289 100 70 1 1656
+				89 56 76 56 51 681 1 36 1 1
+				83 129 216 87 128 215 227 534 312 90
+				299 1109 686 395 10500 5648 6708 618 749 701
+				814 2610 200 200 300 200 200 300 200 200
+				300 516 286 200 200 200 400 1200 200 400
+				200 200 350 200 400 250 300 200 250 200
+				300 600 23200 1 1 1 1 1 1 1>;
+		status = "okay";
+
+		wf_0 {
+			/* CLICK */
+			qcom,effect-id = <0>;
+			qcom,wf-vmax-mv = <3600>;
+			qcom,wf-pattern = [3e 3e];
+			qcom,wf-brake-pattern = [02 01 00 00];
+			qcom,wf-play-rate-us = <20000>;
+		};
+
+		wf_1 {
+			/* DOUBLE CLICK */
+			qcom,effect-id = <1>;
+			qcom,wf-vmax-mv = <3600>;
+			qcom,wf-pattern = [7e 3e];
+			qcom,wf-brake-pattern = [03 01 00 00];
+			qcom,wf-play-rate-us = <20000>;
+		};
+
+		wf_2 {
+			/* TICK */
+			qcom,effect-id = <2>;
+			qcom,wf-vmax-mv = <3600>;
+			qcom,wf-pattern = [7e 3e];
+			qcom,wf-brake-pattern = [02 01 00 00];
+			qcom,wf-play-rate-us = <20000>;
+		};
+
+		wf_3 {
+			/* THUD */
+			qcom,effect-id = <3>;
+			qcom,wf-vmax-mv = <3600>;
+			qcom,wf-pattern = [3e 3e];
+			qcom,wf-brake-pattern = [02 01 00 00];
+			qcom,wf-play-rate-us = <20000>;
+		};
+
+		wf_4 {
+			/* POP */
+			qcom,effect-id = <4>;
+			qcom,wf-vmax-mv = <3600>;
+			qcom,wf-pattern = [3e 3e];
+			qcom,wf-brake-pattern = [02 01 00 00];
+			qcom,wf-play-rate-us = <28000>;
+		};
+
+		wf_5 {
+			/* HEAVY CLICK */
+			qcom,effect-id = <5>;
+			qcom,wf-vmax-mv = <3600>;
+			qcom,wf-pattern = [7e 7e 7e];
+			qcom,wf-brake-pattern = [03 03 01 00];
+			qcom,wf-play-rate-us = <20000>;
+		};
+
+		wf_6 {
+			/* id 6 */
+			qcom,effect-id = <6>;
+			qcom,wf-vmax-mv = <3600>;
+			qcom,wf-pattern = [3e 3e];
+			qcom,wf-brake-pattern = [02 01 00 00];
+			qcom,wf-play-rate-us = <20000>;
+		};
+
+		wf_7 {
+			/* id 7 */
+			qcom,effect-id = <7>;
+			qcom,wf-vmax-mv = <3600>;
+			qcom,wf-pattern = [3e 3e];
+			qcom,wf-brake-pattern = [02 01 00 00];
+			qcom,wf-play-rate-us = <20000>;
+		};
+
+		wf_8 {
+			/* id 8 */
+			qcom,effect-id = <8>;
+			qcom,wf-vmax-mv = <3600>;
+			qcom,wf-pattern = [3e 3e];
+			qcom,wf-brake-pattern = [02 01 00 00];
+			qcom,wf-play-rate-us = <20000>;
+		};
+
+		wf_9 {
+			/* id 9 */
+			qcom,effect-id = <9>;
+			qcom,wf-vmax-mv = <3600>;
+			qcom,wf-pattern = [3e 3e];
+			qcom,wf-brake-pattern = [02 01 00 00];
+			qcom,wf-play-rate-us = <20000>;
+		};
+	};
+};

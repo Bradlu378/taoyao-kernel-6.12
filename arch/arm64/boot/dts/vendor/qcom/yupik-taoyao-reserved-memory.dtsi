@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Reserved memory layout matching Xiaomi taoyao (SM7325) firmware.
+ */
+
+/delete-node/ &xbl_aop_mem;
+/delete-node/ &video_mem;
+/delete-node/ &pil_cdsp_mem;
+
+&pil_adsp_mem {
+	reg = <0x0 0x86700000 0x0 0x4000000>;
+};
+
+&reserved_memory {
+	xbl_aop_mem: xbl_aop_mem@80600000 {
+		no-map;
+		reg = <0x0 0x80600000 0x0 0x260000>;
+	};
+
+	video_mem: cvp@8b200000 {
+		no-map;
+		reg = <0x0 0x8b200000 0x0 0x500000>;
+	};
+
+	pil_cdsp_mem: cdsp@9c700000 {
+		no-map;
+		reg = <0x0 0x9c700000 0x0 0x1e00000>;
+	};
+};
+
+&removed_mem {
+	reg = <0x0 0xc0000000 0x0 0x6800000>;
+};
+
+&qseecom_mem {
+	size = <0x0 0x2400000>;
+};
+
+&qseecom_ta_mem {
+	size = <0x0 0x2000000>;
+};
+
+&soc {
+	qcom,trustedvm@d0800000 {
+		status = "disabled";
+	};
+
+	qcom,guestvm_loader {
+		status = "disabled";
+	};
+
+	qcom,svm_neuron_block {
+		status = "disabled";
+	};
+
+	qrtr-haven {
+		status = "disabled";
+	};
+};
+
+/delete-node/ &ramoops_mem;
+
+&reserved_memory {
+	ramoops_mem: ramoops@b0000000 {
+		compatible = "ramoops";
+		no-map;
+		reg = <0x0 0xb0000000 0x0 0x400000>;
+		/*
+		 * 4 MiB pstore layout: 2x 512 KiB dmesg records, 2 MiB console,
+		 * 1 MiB pmsg, with 64-byte Reed-Solomon ECC per 128-byte block
+		 * (corrects up to 32 byte errors/block) across warm resets.
+		 */
+		record-size = <0x80000>;
+		console-size = <0x200000>;
+		pmsg-size = <0x100000>;
+		ecc-size = <64>;
+		mem-type = <0>;
+	};
+};
+
+&soc {
+	/delete-node/ qcom_ramoops;
+};
+
+/delete-node/ &kinfo_mem;
+/delete-node/ &va_md_mem;
+/delete-node/ &dump_mem;
+
+&soc {
+	/delete-node/ google,debug-kinfo;
+	/delete-node/ va_mini_dump;
+
+	mem_dump {
+		/delete-property/ memory-region;
+		status = "disabled";
+	};
+};

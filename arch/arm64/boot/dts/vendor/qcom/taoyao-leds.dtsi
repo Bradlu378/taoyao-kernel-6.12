@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * PM8350C TRILED RGB channels (/sys/class/leds/{red,green,blue}) expected by
+ * vendor ueventd, lights HAL, and offline charger healthd.
+ */
+
+#include <dt-bindings/leds/common.h>
+
+/delete-node/ &pm8350c_pwm;
+
+&spmi_bus {
+	qcom,pm8350c@2 {
+		pm8350c_tri_led: qcom,leds@ef00 {
+			compatible = "qcom,pm8350c-pwm";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			#pwm-cells = <2>;
+			nvmem = <&pmk8350_sdam_21 &pmk8350_sdam_22>;
+			nvmem-names = "lpg_chan_sdam", "lut_sdam";
+
+			led@1 {
+				reg = <1>;
+				color = <LED_COLOR_ID_RED>;
+				label = "red";
+			};
+
+			led@2 {
+				reg = <2>;
+				color = <LED_COLOR_ID_GREEN>;
+				label = "green";
+			};
+
+			led@3 {
+				reg = <3>;
+				color = <LED_COLOR_ID_BLUE>;
+				label = "blue";
+			};
+		};
+	};
+};
+
+&pm8350c_pwm_2 {
+	status = "disabled";
+};
