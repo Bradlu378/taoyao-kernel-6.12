@@ -1,0 +1,44 @@
+What:		/sys/class/mi_display/disp-DSI-0/
+Date:		November 2026
+KernelVersion:	6.12
+Contact:	Meddax <i@meru-ii.ru>
+Description:
+		Per-connector Xiaomi DSI display feature interface registered by
+		msm_drm when CONFIG_MI_DISP is enabled. Exposes panel identification,
+		local HBM (optical under-display fingerprint illumination), DC
+		dimming, doze brightness, and flat-mode controls matching the
+		/dev/mi_display/disp_feature ioctl ABI.
+
+What:		/sys/class/mi_display/disp-DSI-0/panel_info
+What:		/sys/class/mi_display/disp-DSI-0/wp_info
+Date:		November 2026
+KernelVersion:	6.12
+Contact:	Meddax <i@meru-ii.ru>
+Description:
+		(RO) Panel identification string (e.g. "panel_name=dsi_l9_42_02_0a_dsc_cmd")
+		and factory white-point calibration bytes read over DCS.
+
+What:		/sys/class/mi_display/disp-DSI-0/disp_param
+Date:		November 2026
+KernelVersion:	6.12
+Contact:	Meddax <i@meru-ii.ru>
+Description:
+		(RW) Pair of "<feature_id> <value>" controlling Xiaomi panel
+		features (DC dimming, HBM, local HBM, CABC, gamut, doze brightness).
+
+What:		/sys/class/mi_display/disp-DSI-0/doze_brightness
+Date:		November 2026
+KernelVersion:	6.12
+Contact:	Meddax <i@meru-ii.ru>
+Description:
+		(RW) Always-On Display (LP1/LP2) doze brightness state:
+		0 = normal, 1 = doze HBM, 2 = doze LBM.
+
+What:		/sys/class/mi_display/disp-DSI-0/brightness_clone
+What:		/sys/class/mi_display/disp-DSI-0/max_brightness_clone
+Date:		November 2026
+KernelVersion:	6.12
+Contact:	Meddax <i@meru-ii.ru>
+Description:
+		(RW/RO) Cloned backlight brightness level and ceiling used by
+		userspace brightness listeners and thermal backlight mitigation.

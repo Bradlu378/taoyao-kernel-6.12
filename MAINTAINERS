@@ -25465,6 +25465,24 @@ F:	fs/xfs/
 F:	include/uapi/linux/dqblk_xfs.h
 F:	include/uapi/linux/fsmap.h
 
+XIAOMI 12 LITE (TAOYAO) PLATFORM SUPPORT
+M:	Meddax <i@meru-ii.ru>
+S:	Maintained
+T:	git https://github.com/Meddax/taoyao-kernel-6.12.git
+F:	Documentation/ABI/testing/sysfs-class-mi-display
+F:	Documentation/ABI/testing/sysfs-class-qcom-battery
+F:	anykernel/
+F:	arch/arm64/boot/dts/vendor/qcom/*taoyao*
+F:	arch/arm64/boot/dts/vendor/qcom/*yupik*
+F:	arch/arm64/configs/taoyao_defconfig
+F:	drivers/platform/xiaomi/
+F:	drivers/power/supply/qti_battery_charger*
+F:	drivers/soc/qcom/dcvs/taoyao_perf_compat.c
+F:	drivers/thermal/mi_thermal_interface.c
+F:	scripts/checks/
+F:	scripts/gen_vendor_boot_modules.py
+F:	techpack/
+
 XILINX AMS DRIVER
 M:	Anand Ashok Dumbre <anand.ashok.dumbre@xilinx.com>
 L:	linux-iio@vger.kernel.org

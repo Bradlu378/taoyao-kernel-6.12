@@ -1,0 +1,78 @@
+What:		/sys/class/qcom-battery/
+Date:		November 2026
+KernelVersion:	6.12
+Contact:	Meddax <i@meru-ii.ru>
+Description:
+		Qualcomm PMIC GLink battery charger class interface exposed by
+		qti_battery_charger. Provides standard charger control attributes
+		(moisture_detection_en, ship_mode_en, restrict_chg, restrict_cur)
+		together with Xiaomi USB-PD Vendor Defined Message (SVID 0x2717)
+		charger authentication and direct-charge telemetry attributes.
+
+What:		/sys/class/qcom-battery/usb_real_type
+Date:		November 2026
+KernelVersion:	6.12
+Contact:	Meddax <i@meru-ii.ru>
+Description:
+		(RO) Negotiated charger protocol string reported by the ADSP
+		charger firmware (e.g. "Nothing", "USB", "USB_CDP", "USB_DCP",
+		"USB_HVDCP", "USB_HVDCP_3", "USB_HVDCP_3P5", "USB_PD", "USB_FLOAT").
+
+What:		/sys/class/qcom-battery/request_vdm_cmd
+Date:		November 2026
+KernelVersion:	6.12
+Contact:	Meddax <i@meru-ii.ru>
+Description:
+		(RW) Xiaomi USB-PD Unstructured VDM (SVID 0x2717) command channel
+		used by the charger authentication daemon (/vendor/bin/batterysecret).
+		Writes accept "<cmd>" or "<cmd>,<hex_payload>" where <cmd> is a
+		USBPD_UVDM_* selector (CHARGER_VERSION=1, CHARGER_TEMP=2,
+		SESSION_SEED=3, AUTHENTICATION=4, VERIFIED=6). Reads return the
+		current UVDM state and last payload received from the ADSP.
+
+What:		/sys/class/qcom-battery/verify_process
+Date:		November 2026
+KernelVersion:	6.12
+Contact:	Meddax <i@meru-ii.ru>
+Description:
+		(RW) Indicates whether USB-PD charger authentication is currently
+		in progress (1) or idle (0).
+
+What:		/sys/class/qcom-battery/pd_verifed
+Date:		November 2026
+KernelVersion:	6.12
+Contact:	Meddax <i@meru-ii.ru>
+Description:
+		(RW) Charger authentication result (1 = verified Xiaomi Mi Turbo
+		Charge adapter, 0 = unverified). Unlocks high-power PPS direct
+		charging (up to 67W) in ADSP charger firmware when set to 1.
+
+What:		/sys/class/qcom-battery/quick_charge_type
+Date:		November 2026
+KernelVersion:	6.12
+Contact:	Meddax <i@meru-ii.ru>
+Description:
+		(RO) Xiaomi quick-charge UI tier integer:
+		0 = normal charging, 1 = fast charging, 2 = rapid charging,
+		3 = super-fast charging (Mi Turbo Charge / 67W PPS).
+
+What:		/sys/class/qcom-battery/soc_decimal
+What:		/sys/class/qcom-battery/soc_decimal_rate
+Date:		November 2026
+KernelVersion:	6.12
+Contact:	Meddax <i@meru-ii.ru>
+Description:
+		(RO) Fractional state-of-charge hundredths digit and interpolation
+		rate reported during Mi Turbo Charge animation.
+
+What:		/sys/class/qcom-battery/input_suspend
+What:		/sys/class/qcom-battery/night_charging
+What:		/sys/class/qcom-battery/smart_batt
+What:		/sys/class/qcom-battery/thermal_remove
+Date:		November 2026
+KernelVersion:	6.12
+Contact:	Meddax <i@meru-ii.ru>
+Description:
+		(RW) Charging inhibit, optimized night charging hold, smart
+		battery aging offset (mV), and thermal current override controls
+		forwarded to ADSP battery manager over PMIC GLink.

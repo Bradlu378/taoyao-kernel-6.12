@@ -793,3 +793,22 @@ Description:
 
 		Access: Read
 		Valid values: 1-31
+
+What:		/sys/class/power_supply/<supply_name>/quick_charge_type
+Date:		November 2026
+Contact:	linux-pm@vger.kernel.org
+Description:
+		Xiaomi vendor extension (from the Xiaomi msm-5.4 kernels),
+		reported by the usb supply of qti_battery_charger: the class of
+		the connected charger as shown by the charging UI.
+
+		Access: Read
+
+		Valid values (enum power_supply_quick_charge_type):
+			==  ==================================
+			0   normal, charging power <= 10 W
+			1   fast, 10 W < power <= 20 W
+			2   flash, 20 W < power <= 30 W
+			3   turbo, 30 W < power <= 50 W
+			4   super, charging power > 50 W
+			==  ==================================
