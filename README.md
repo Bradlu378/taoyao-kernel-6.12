@@ -1,156 +1,91 @@
-# How do I submit patches to Android Common Kernels
+# Linux 6.12 LTS for Xiaomi 12 Lite (`taoyao`)
 
-1. BEST: Make all of your changes to upstream Linux. If appropriate, backport to the stable releases.
-   These patches will be merged automatically in the corresponding common kernels. If the patch is already
-   in upstream Linux, post a backport of the patch that conforms to the patch requirements below.
-   - Do not send patches upstream that contain only symbol exports. To be considered for upstream Linux,
-additions of `EXPORT_SYMBOL_GPL()` require an in-tree modular driver that uses the symbol -- so include
-the new driver or changes to an existing driver in the same patchset as the export.
-   - When sending patches upstream, the commit message must contain a clear case for why the patch
-is needed and beneficial to the community. Enabling out-of-tree drivers or functionality is not
-a persuasive case.
+[![CI](https://github.com/Meddax/taoyao-kernel-6.12/actions/workflows/build.yml/badge.svg?branch=linux-6.12)](https://github.com/Meddax/taoyao-kernel-6.12/actions/workflows/build.yml)
+[![License: GPL-2.0-only](https://img.shields.io/badge/License-GPL--2.0--only-blue.svg)](COPYING)
+[![Support on Boosty](https://img.shields.io/badge/Boosty-Support%20Development-f15f2c?logo=boosty&logoColor=white)](https://boosty.to/meru_ii)
 
-2. LESS GOOD: Develop your patches out-of-tree (from an upstream Linux point-of-view). Unless these are
-   fixing an Android-specific bug, these are very unlikely to be accepted unless they have been
-   coordinated with kernel-team@android.com. If you want to proceed, post a patch that conforms to the
-   patch requirements below.
+Linux `6.12` (`android16-6.12` GKI LTS) kernel source tree for **Xiaomi 12 Lite (`taoyao`, Qualcomm Snapdragon 778G / SM7325 / `yupik`)**, engineered to boot and run unmodified `LA.UM.9.14` (`msm-5.4`) vendor userspace across Stock HyperOS/MIUI, HyperOS derivatives, and AOSP distributions.
 
-# Common Kernel patch requirements
+## Platform & Subsystem Matrix
 
-- All patches must conform to the Linux kernel coding standards and pass `scripts/checkpatch.pl`
-- Patches shall not break gki_defconfig or allmodconfig builds for arm, arm64, x86, x86_64 architectures
-(see  https://source.android.com/setup/build/building-kernels)
-- If the patch is not merged from an upstream branch, the subject must be tagged with the type of patch:
-`UPSTREAM:`, `BACKPORT:`, `FROMGIT:`, `FROMLIST:`, or `ANDROID:`.
-- All patches must have a `Change-Id:` tag (see https://gerrit-review.googlesource.com/Documentation/user-changeid.html)
-- If an Android bug has been assigned, there must be a `Bug:` tag.
-- All patches must have a `Signed-off-by:` tag by the author and the submitter
+| Subsystem | Components | Notes |
+|---|---|---|
+| **Compute & Memory** | `qcom-cpufreq-hw`, `qcom-dcvs`, `sched-cass`, `msm_ion_heaps`, `zram` | Kryo 670 (`4+3+1` Cortex-A55 / Cortex-A78), EPSS hardware cpufreq & LMh DCVS, `bus_dcvs` (`DDR`, `LLCC`, `L3`), EEVDF + CASS placement, IO-coherent MSM ION heaps |
+| **Display & Graphics** | `msm_drm`, `mi_disp`, `msm_kgsl` | L9 DSC command-mode AMOLED (`60/120 Hz`), `/dev/mi_display/disp_feature` ABI, optical LHBM FOD & AOD, Adreno 642L (`LLCC_GPU` system cache, lazy DMA-FQ SMMU) |
+| **Camera & Multimedia** | `camera`, `msm-vidc`, `frpc-adsprpc` | Spectra 570L ISP (`CSIPHY`, `IFE`, `ICP`, `JPEG`), Iris2 hardware V4L2 video codec, CDSP/ADSP FastRPC |
+| **Storage & Filesystems** | `ufs-qcom`, `ufshcd-crypto-qti`, `f2fs`, `erofs`, `overlay` | UFS 2.2 QMP v4 PHY (`HS-G3`, WriteBooster), ICE v3.2 inline encryption (`wrappedkey_v0`), F2FS, EROFS (`LZ4`/`LZMA`/`DEFLATE`/`ZSTD`), FUSE passthrough |
+| **Touch, FOD & Haptics** | `goodix_core`, `focaltech_touch`, `xiaomi_touch`, `goodix_fod`, `haptic` | Goodix GT9916 & FocalTech FT3680 SPI touch controllers, `xiaomi_touch` char/sysfs interface, Goodix optical UDFPS, Awinic AW8622x/AW8624 LRA haptics |
+| **Power & Type-C** | `qti_battery_charger`, `qti_pmic_glink`, `ucsi_qti_glink`, `dwc3-msm` | ADSP PMIC GLink transport, Xiaomi 67W USB-PD PPS + `SVID 0x2717` UVDM authentication (`batterysecret`), UCSI Type-C role/altmode control, `mi_thermal_interface` |
+| **Audio & Sensors** | `machine_dlkm`, `bolero_cdc_dlkm`, `wcd937x_dlkm`, `tfa98xx_dlkm`, `us_prox_iio` | QGKI ALSA/compress offload ABI, WCD937x SoundWire codec, dual NXP TFA9874/TFA9873 SmartPA (`0x34`/`0x35`), Elliptic Labs ultrasound proximity |
+| **Connectivity** | `ipam`, `rmnet_*`, `icnss2`, `wlan`, `btpower`, `nfc_i2c` | IPAv3 v4.11 (`rmnet_ctl`/`rmnet_shs`/`rmnet_offload`), WCN6750 (`qcacld-3.0`), Slimbus/HS-UART Bluetooth, NXP SN100U NFC/eSE |
 
-Additional requirements are listed below based on patch type
+## `LA.UM.9.14` Vendor ABI Compatibility
 
-## Requirements for backports from mainline Linux: `UPSTREAM:`, `BACKPORT:`
+Xiaomi 12 Lite ships a frozen `msm-5.4` vendor partition (`super` / `vendor` / `odm`). Rather than requiring binary patches to proprietary HALs, compatibility is maintained at the kernel boundary:
 
-- If the patch is a cherry-pick from Linux mainline with no changes at all
-    - tag the patch subject with `UPSTREAM:`.
-    - add upstream commit information with a `(cherry picked from commit ...)` line
-    - Example:
-        - if the upstream commit message is
-```
-        important patch from upstream
+- **Memory Allocation & IOMMU (`drivers/staging/android/ion`, `drivers/iommu`)**: Retains `/dev/ion` and MSM heap IDs expected by `gralloc`, CamX, and Codec2 while keeping `/dev/dma_heap/system` disabled so legacy multimedia HALs do not diverge onto incompatible allocation paths. Preserves hardware `IOMMU_CACHE` coherency and `LLCC` system cache attributes.
+- **Charging & Thermal Telemetry (`drivers/power/supply/qti_battery_charger.c`, `drivers/thermal`)**: Implements the `taoyao` PMIC GLink property map, USB-PD Unstructured VDM (`SVID 0x2717`) state machine for `/vendor/bin/batterysecret`, active E-marked cable `DR_Swap` handling, and `/sys/class/thermal/thermal_message` (`sconfig`, `boost`, `screen_state`, persistent `cdev` floor voting) for `mi_thermald`. See [`Documentation/ABI/testing/sysfs-class-qcom-battery`](Documentation/ABI/testing/sysfs-class-qcom-battery).
+- **PowerHAL Interconnect Bridge (`drivers/soc/qcom/dcvs/taoyao_perf_compat.c`)**: Exposes the `msm-5.4` `bw_hwmon` devfreq nodes (`soc:qcom,cpu-cpu-llcc-bw`, `soc:qcom,cpu-llcc-ddr-bw`) and legacy WALT sysctl knobs written by vendor `perfhal`, translating bandwidth and boost requests into Linux `6.12` `qcom-dcvs` votes and CPU PM-QoS constraints.
+- **Dual-Layout IPAv3 & Audio FE Mapping (`techpack/dataipa`, `techpack/audio`)**: Supports both stock MIUI 13 (`ipam.uapi_stock=1`) and HyperOS / AOSP (`ipam.uapi_stock=0`) `/dev/ipa` ioctl layouts, as well as `lahaina-yupikidp-snd-card` front-end PCM numbering (`machine_dlkm.fe_num_stock`).
+- **SDE DRM & Xiaomi Display Feature (`techpack/display`)**: Translates `msm-5.4` color-processing DRM properties and 32/64-bit `/dev/mi_display/disp_feature` ioctls (`LHBM`, DC dimming, AOD doze states). See [`Documentation/ABI/testing/sysfs-class-mi-display`](Documentation/ABI/testing/sysfs-class-mi-display).
+- **Ashmem & Cgroup v1/v2 Coexistence**: Enables Rust `CONFIG_ASHMEM` for 5.4 `libcutils` clients alongside `MEMCG_V1` / `CPUSETS_V1` controllers required by vendor `cgroups.json` profiles.
 
-        This is the detailed description of the important patch
+## Supported ROMs & Flashable Packages
 
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-```
->- then Joe Smith would upload the patch for the common kernel as
-```
-        UPSTREAM: important patch from upstream
+Release archives are built in two variants:
 
-        This is the detailed description of the important patch
+- **`taoyao-6.12-vX.Y.zip`**: Built with integrated **SukiSU-Nova** (`CONFIG_KSU=y`). Intended for setups without Magisk/APatch in `boot`.
+- **`taoyao-6.12-vX.Y-noksu.zip`**: Clean GKI kernel without KernelSU. Recommended for unrooted installations or setups using **Magisk** / **APatch** (existing Magisk ramdisk patches in `boot` are preserved automatically during installation).
 
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
+Verified across:
+- **Stock Xiaomi HyperOS & MIUI** (`EROFS` / `EXT4` `super`, `mi_ext` overlays)
+- **HyperOS-based custom distributions** (Greeshan, Xiaomi.eu, and regional ports)
+- **AOSP distributions** (LineageOS, Evolution X, crDroid, PixelOS, AOSPA)
 
-        Bug: 135791357
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        (cherry picked from commit c31e73121f4c1ec41143423ac6ce3ce6dafdcec1)
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
+### Installation & Rollback
 
-- If the patch requires any changes from the upstream version, tag the patch with `BACKPORT:`
-instead of `UPSTREAM:`.
-    - use the same tags as `UPSTREAM:`
-    - add comments about the changes under the `(cherry picked from commit ...)` line
-    - Example:
-```
-        BACKPORT: important patch from upstream
+Flash the package via **OrangeFox**, **TWRP**, `adb sideload`, or a root kernel flasher. The transactional installer in [`anykernel/`](anykernel/) performs all image repacking in RAM prior to writing flash storage:
 
-        This is the detailed description of the important patch
+1. Verifies hardware identity (`taoyao`), unlocked bootloader state, active/pending Virtual A/B GPT slot flags, and ROM/ramdisk consistency across `boot`, `vendor_boot`, and `dtbo`.
+2. Creates a sector-verified backup of the current `boot`, `vendor_boot`, and `dtbo` partitions alongside a standalone recovery rollback package (`taoyao-restore-<timestamp>_<slot>.zip`) under `/sdcard/taoyao-6.12-backup/`.
+3. Writes `vendor_boot`, `boot`, and `dtbo` sequentially with full `SHA-256` readback verification, rolling back automatically if any partition write fails.
 
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
+## Building from Source
 
-        Bug: 135791357
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        (cherry picked from commit c31e73121f4c1ec41143423ac6ce3ce6dafdcec1)
-        [joe: Resolved minor conflict in drivers/foo/bar.c ]
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
+Toolchain revisions (`CLANG_VERSION`, `RUSTC_VERSION`) are pinned in [`build.config.constants`](build.config.constants). Host prerequisites: AOSP `clang`/`lld`, `rustc` (with `rust-src` library sources), `bindgen` (`0.69.5`), `pahole` (`>= 1.26`), `dtc`, `fdtoverlay`, `kmod`, and `python3`.
 
-## Requirements for other backports: `FROMGIT:`, `FROMLIST:`,
+```bash
+export ARCH=arm64 LLVM=1 LLVM_IAS=1
 
-- If the patch has been merged into an upstream maintainer tree, but has not yet
-been merged into Linux mainline
-    - tag the patch subject with `FROMGIT:`
-    - add info on where the patch came from as `(cherry picked from commit <sha1> <repo> <branch>)`. This
-must be a stable maintainer branch (not rebased, so don't use `linux-next` for example).
-    - if changes were required, use `BACKPORT: FROMGIT:`
-    - Example:
-        - if the commit message in the maintainer tree is
-```
-        important patch from upstream
+make O=out rustavailable
+make O=out taoyao_defconfig
 
-        This is the detailed description of the important patch
+# Run static Kconfig, Device Tree, and 5.4 UAPI ABI verification gates
+python3 scripts/checks/cfgcheck.py arch/arm64/configs/taoyao_defconfig out/.config \
+  --ignore CONFIG_RUST_INLINE_HELPERS
+python3 scripts/checks/dtcheck.py --kernel . \
+  --base arch/arm64/boot/dts/vendor/qcom/yupik-taoyao.dts \
+  --overlay arch/arm64/boot/dts/vendor/qcom/taoyao-sm7325-overlay.dtso \
+  --cpp clang
+UAPICHECK_CC=clang python3 scripts/checks/uapicheck/uapicheck.py check \
+  --tree . --config arch/arm64/configs/taoyao_defconfig
 
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-```
->- then Joe Smith would upload the patch for the common kernel as
-```
-        FROMGIT: important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-
-        Bug: 135791357
-        (cherry picked from commit 878a2fd9de10b03d11d2f622250285c7e63deace
-         https://git.kernel.org/pub/scm/linux/kernel/git/foo/bar.git test-branch)
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
+make O=out -j"$(nproc)" headers
+make O=out -j"$(nproc)" Image modules dtbs
 ```
 
+Primary build outputs:
+- Kernel image (`boot`): `out/arch/arm64/boot/Image`
+- Base SoC DTB (`vendor_boot`): `out/arch/arm64/boot/dts/vendor/qcom/yupik-taoyao.dtb`
+- Board DTBO (`dtbo`): `out/arch/arm64/boot/dts/vendor/qcom/taoyao-sm7325-overlay.dtbo`
+- First-stage `vendor_boot` module resolver: [`scripts/gen_vendor_boot_modules.py`](scripts/gen_vendor_boot_modules.py)
 
-- If the patch has been submitted to LKML, but not accepted into any maintainer tree
-    - tag the patch subject with `FROMLIST:`
-    - add a `Link:` tag with a link to the submittal on lore.kernel.org
-    - add a `Bug:` tag with the Android bug (required for patches not accepted into
-a maintainer tree)
-    - if changes were required, use `BACKPORT: FROMLIST:`
-    - Example:
-```
-        FROMLIST: important patch from upstream
+## Support Development
 
-        This is the detailed description of the important patch
+If this project is useful to your daily driver or ROM trees, you can support ongoing maintenance, hardware testing, and future LTS rebases on Boosty:
 
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
+- **Boosty**: [https://boosty.to/meru_ii](https://boosty.to/meru_ii)
 
-        Bug: 135791357
-        Link: https://lore.kernel.org/lkml/20190619171517.GA17557@someone.com/
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
+## License
 
-- If a patch has been submitted to the community, but rejected, do NOT use the
-  `FROMLIST:` tag to try to hide this fact.  Use the `ANDROID:` tag as
-  described below as this must be considered as an Android-specific submission,
-  not an upstream submission as the community will not accept these changes
-  as-is.
-
-## Requirements for Android-specific patches: `ANDROID:`
-
-- If the patch is fixing a bug to Android-specific code
-    - tag the patch subject with `ANDROID:`
-    - add a `Fixes:` tag that cites the patch with the bug
-    - Example:
-```
-        ANDROID: fix android-specific bug in foobar.c
-
-        This is the detailed description of the important fix
-
-        Fixes: 1234abcd2468 ("foobar: add cool feature")
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
-
-- If the patch is a new feature
-    - tag the patch subject with `ANDROID:`
-    - add a `Bug:` tag with the Android bug (required for android-specific features)
-
+Released under the GNU General Public License v2.0 only (`GPL-2.0-only`). See [`COPYING`](COPYING) and [`MAINTAINERS`](MAINTAINERS).

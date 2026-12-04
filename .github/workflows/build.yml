@@ -1,0 +1,732 @@
+# SPDX-License-Identifier: GPL-2.0-only
+name: Build Kernel (taoyao 6.12)
+
+on:
+  push:
+    branches:
+      - linux-6.12
+  pull_request:
+    branches:
+      - linux-6.12
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: 'Release version X.Y[.Z] (e.g. 0.32 -> taoyao-6.12-v0.32.zip)'
+        required: true
+        default: '0.32'
+        type: string
+      ksu_variant:
+        description: 'Build target'
+        required: true
+        default: 'both'
+        type: choice
+        options:
+          - both
+          - SukiSU
+          - none
+      ksu_ref:
+        description: 'Pinned SukiSU-Nova commit SHA or tag'
+        required: false
+        default: '1439545f12bffe0263690ba862139b70ee5f20cf'
+        type: string
+      runner:
+        description: 'Runner target (self-hosted is restricted to repository owner)'
+        required: true
+        default: 'ubuntu-24.04'
+        type: choice
+        options:
+          - ubuntu-24.04
+          - self-hosted
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-612-${{ github.ref }}-${{ inputs.release_version || '0.32' }}-${{ inputs.ksu_variant || 'both' }}
+  cancel-in-progress: true
+
+env:
+  DEFCONFIG: taoyao_defconfig
+  AK3_COMMIT: 41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1
+  MKDTBOIMG_TAG: android-14.0.0_r1
+  KSU_REPO: https://github.com/SukiSU-Nova/SukiSU-Nova.git
+  DEFAULT_KSU_SHA: 1439545f12bffe0263690ba862139b70ee5f20cf
+  BINDGEN_VERSION: 0.69.5
+  PAHOLE_TAG: v1.30
+  RUST_FALLBACK: 1.82.0
+
+jobs:
+  build:
+    name: taoyao v${{ inputs.release_version || '0.32' }} (${{ matrix.ksu_variant }})
+    runs-on: ${{ (github.event_name == 'workflow_dispatch' && github.actor == 'Meddax' && inputs.runner == 'self-hosted') && 'self-hosted' || 'ubuntu-24.04' }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        ksu_variant: ${{ fromJSON((inputs.ksu_variant == 'SukiSU' && '["SukiSU"]') || (inputs.ksu_variant == 'none' && '["none"]') || '["SukiSU","none"]') }}
+
+    steps:
+      - name: Prepare runner environment
+        run: |
+          set -euo pipefail
+          export PATH="$PATH:/usr/sbin:/sbin:/usr/bin"
+
+          if [ "${RUNNER_ENVIRONMENT:-self-hosted}" = "github-hosted" ]; then
+            for d in /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+              /opt/hostedtoolcache/CodeQL /opt/hostedtoolcache/go /opt/hostedtoolcache/PyPy \
+              /usr/local/share/boost /usr/share/swift /usr/local/share/powershell \
+              /usr/local/share/chromium /usr/lib/jvm /usr/share/miniconda /opt/az; do
+              sudo rm -rf "$d" &
+            done
+            wait
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends \
+              bc bison build-essential ccache cmake cpio curl device-tree-compiler \
+              flex git kmod libdw-dev libelf-dev libssl-dev lz4 python3 rsync unzip \
+              util-linux zip zlib1g-dev zstd clang
+            sudo apt-get clean
+            df -h /
+          else
+            echo "Self-hosted runner: $(uname -srm) ($(nproc) threads)"
+            if [ -r /etc/os-release ]; then
+              . /etc/os-release
+              echo "Distribution: ${PRETTY_NAME:-${ID:-linux}}"
+            fi
+
+            MISSING=()
+            for cmd in bc bison ccache cmake cpio curl dtc fdtoverlay flex flock \
+              g++ gcc git depmod modinfo lz4 make perl pkg-config python3 rsync tar \
+              unzip zip zstd; do
+              command -v "$cmd" >/dev/null 2>&1 || MISSING+=("$cmd")
+            done
+            for hdr in /usr/include/gelf.h /usr/include/openssl/ssl.h /usr/include/zlib.h; do
+              [ -f "$hdr" ] || MISSING+=("$hdr")
+            done
+
+            if [ "${#MISSING[@]}" -gt 0 ]; then
+              echo "Missing host build dependencies: ${MISSING[*]}"
+              if [ -f /etc/arch-release ]; then
+                ARCH_PKGS=(
+                  base-devel bc bison ccache cmake cpio curl dtc flex git kmod
+                  libelf lz4 openssl pahole perl python rsync tar unzip
+                  util-linux zip zlib zstd
+                )
+                if [ "$(id -u)" -eq 0 ]; then
+                  pacman -S --needed --noconfirm "${ARCH_PKGS[@]}" || \
+                    pacman -Sy --needed --noconfirm "${ARCH_PKGS[@]}"
+                elif sudo -n true 2>/dev/null; then
+                  sudo -n pacman -S --needed --noconfirm "${ARCH_PKGS[@]}" || \
+                    sudo -n pacman -Sy --needed --noconfirm "${ARCH_PKGS[@]}"
+                else
+                  echo "Install required Arch Linux packages once on the runner host:" >&2
+                  echo "  sudo pacman -S --needed ${ARCH_PKGS[*]}" >&2
+                  exit 1
+                fi
+              else
+                echo "Please install the missing host tools/headers listed above." >&2
+                exit 1
+              fi
+            fi
+            git config --global --get-all safe.directory 2>/dev/null | grep -qx '\*' || \
+              git config --global --add safe.directory '*' || true
+            df -h "${GITHUB_WORKSPACE:-.}" "${XDG_CACHE_HOME:-$HOME/.cache}" 2>/dev/null || df -h .
+          fi
+
+      - name: Checkout kernel source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 1
+          clean: true
+
+      - name: Clean workspace and validate inputs
+        env:
+          IN_KSU: ${{ matrix.ksu_variant }}
+          IN_KSU_REF: ${{ inputs.ksu_ref }}
+          IN_REL_VER: ${{ inputs.release_version }}
+        run: |
+          set -euo pipefail
+          rm -rf KernelSU drivers/kernelsu out build.log ./*.zip ./*.sha256
+          git checkout -- .
+          git clean -ffdx
+
+          . ./build.config.constants
+          KSU_REF="${IN_KSU_REF:-$DEFAULT_KSU_SHA}"
+          if ! printf '%s' "$KSU_REF" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$'; then
+            echo "Invalid ksu_ref (must not start with '-' or contain unsafe chars): $KSU_REF" >&2
+            exit 1
+          fi
+          REL_VER="${IN_REL_VER:-0.32}"
+          if ! printf '%s' "$REL_VER" | grep -Eq '^[0-9]{1,6}\.[0-9]{1,6}(\.[0-9]{1,6})?$'; then
+            echo "Invalid release_version (expected X.Y or X.Y.Z): $REL_VER" >&2
+            exit 1
+          fi
+          if [ "${RUNNER_ENVIRONMENT:-self-hosted}" = "github-hosted" ]; then
+            TC_ROOT="${RUNNER_TEMP}/tc"
+          else
+            CACHE_BASE="${XDG_CACHE_HOME:-$HOME/.cache}/taoyao-612"
+            TC_ROOT="${CACHE_BASE}/tc"
+            CCACHE_LOCAL="${CACHE_BASE}/ccache/${IN_KSU}"
+            mkdir -p "$TC_ROOT" "$CCACHE_LOCAL"
+            ccache --set-config=cache_dir="$CCACHE_LOCAL" \
+                   --set-config=max_size=10G \
+                   --set-config=compression=true
+            echo "CCACHE_DIR=$CCACHE_LOCAL" >> "$GITHUB_ENV"
+          fi
+          echo "TC_ROOT=$TC_ROOT" >> "$GITHUB_ENV"
+          echo "CLANG_REV=$CLANG_VERSION" >> "$GITHUB_ENV"
+          echo "RUSTC_VER=$RUSTC_VERSION" >> "$GITHUB_ENV"
+          echo "KSU_VARIANT=$IN_KSU" >> "$GITHUB_ENV"
+          echo "KSU_REF=$KSU_REF" >> "$GITHUB_ENV"
+          echo "REL_VER=$REL_VER" >> "$GITHUB_ENV"
+          echo "VER_SUFFIX=-v$REL_VER" >> "$GITHUB_ENV"
+
+      - name: Setup ccache (GitHub-hosted)
+        if: runner.environment == 'github-hosted'
+        uses: hendrikmuhs/ccache-action@a1209f81afb8c005c13b4296c32e363431bffea5 # v1.2.17
+        with:
+          key: taoyao-612-${{ matrix.ksu_variant }}-${{ env.CLANG_REV }}
+          restore-keys: |
+            taoyao-612-${{ matrix.ksu_variant }}-
+          max-size: 2G
+
+      - name: Restore Clang, bindgen, and pahole cache (GitHub-hosted)
+        id: core-cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ${{ runner.temp }}/tc/clang-${{ env.CLANG_REV }}
+            ${{ runner.temp }}/tc/bindgen-${{ env.BINDGEN_VERSION }}
+            ${{ runner.temp }}/tc/pahole-${{ env.PAHOLE_TAG }}
+          key: tc-core-612-v2-${{ env.CLANG_REV }}-${{ env.BINDGEN_VERSION }}-${{ env.PAHOLE_TAG }}
+
+      - name: Restore prebuilt Rust cache (GitHub-hosted)
+        id: rust-cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/tc/rust-${{ env.RUSTC_VER }}
+          key: tc-rust-prebuilt-612-v2-${{ env.RUSTC_VER }}
+
+      - name: Setup Clang, Rust, bindgen, and pahole
+        id: tc-setup
+        run: |
+          set -euo pipefail
+          TC="$TC_ROOT"
+          TC_CLANG="$TC/clang-${CLANG_REV}"
+          TC_RUST="$TC/rust-${RUSTC_VER}"
+          TC_BINDGEN="$TC/bindgen-${BINDGEN_VERSION}"
+          TC_PAHOLE="$TC/pahole-${PAHOLE_TAG}"
+          mkdir -p "$TC"
+
+          exec 9>"$TC/.tc.lock"
+          flock 9
+
+          PAHOLE_BIN=""
+          if command -v pahole >/dev/null 2>&1; then
+            SYS_PV=$(pahole --version 2>/dev/null | sed -nE 's/^v?([0-9]+)\.([0-9]+).*/\1 \2/p' | head -n1)
+            if [ -n "$SYS_PV" ]; then
+              set -- $SYS_PV
+              if [ "$1" -gt 1 ] || { [ "$1" -eq 1 ] && [ "$2" -ge 26 ]; }; then
+                PAHOLE_BIN=$(command -v pahole)
+              fi
+            fi
+          fi
+          if [ -z "$PAHOLE_BIN" ]; then
+            if [ ! -x "$TC_PAHOLE/bin/pahole" ]; then
+              PAHOLE_OK=0
+              TMP_DW=$(mktemp -d "${RUNNER_TEMP}/dwarves.XXXXXX")
+              for attempt in 1 2 3; do
+                rm -rf "$TMP_DW/src"
+                if git clone -q --depth=1 --branch "$PAHOLE_TAG" --recurse-submodules --shallow-submodules \
+                    https://github.com/acmel/dwarves.git "$TMP_DW/src"; then
+                  PAHOLE_OK=1
+                  break
+                fi
+                sleep $(( attempt * 3 ))
+              done
+              if [ "$PAHOLE_OK" -ne 1 ]; then
+                rm -rf "$TMP_DW"
+                echo "Failed to clone dwarves ($PAHOLE_TAG)" >&2
+                exit 1
+              fi
+              rm -rf "$TC_PAHOLE.tmp" "$TC_PAHOLE"
+              cmake -S "$TMP_DW/src" -B "$TMP_DW/build" \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+                -DCMAKE_INSTALL_PREFIX="$TC_PAHOLE" \
+                -DCMAKE_INSTALL_LIBDIR=lib \
+                -DCMAKE_BUILD_RPATH="$TC_PAHOLE/lib" \
+                -DCMAKE_INSTALL_RPATH="$TC_PAHOLE/lib" \
+                -Wno-dev >/dev/null
+              cmake --build "$TMP_DW/build" -j"$(nproc)" >/dev/null
+              cmake --install "$TMP_DW/build" >/dev/null
+              rm -rf "$TMP_DW"
+            fi
+            echo "$TC_PAHOLE/bin" >> "$GITHUB_PATH"
+          fi
+
+          if [ ! -x "$TC_CLANG/bin/clang" ]; then
+            CLANG_OK=0
+            TMP_CL=$(mktemp -d "${RUNNER_TEMP}/clang.XXXXXX")
+            for ref in main-kernel-2025 android16-release main; do
+              for attempt in 1 2 3; do
+                rm -rf "$TMP_CL/git" "$TC_CLANG.tmp"
+                if git clone -q --depth=1 --filter=blob:none --no-checkout --branch "$ref" \
+                    https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 \
+                    "$TMP_CL/git" \
+                  && git -C "$TMP_CL/git" sparse-checkout init --cone \
+                  && git -C "$TMP_CL/git" sparse-checkout set "clang-${CLANG_REV}" \
+                  && git -C "$TMP_CL/git" checkout -q HEAD \
+                  && [ -x "$TMP_CL/git/clang-${CLANG_REV}/bin/clang" ]; then
+                  rm -rf "$TC_CLANG"
+                  mv "$TMP_CL/git/clang-${CLANG_REV}" "$TC_CLANG"
+                  rm -rf "$TMP_CL"
+                  CLANG_OK=1
+                  break 2
+                fi
+                sleep $(( attempt * 5 ))
+              done
+            done
+            rm -rf "$TMP_CL"
+            if [ "$CLANG_OK" -ne 1 ]; then
+              echo "Failed to fetch AOSP clang-${CLANG_REV}" >&2
+              exit 1
+            fi
+          fi
+
+          if ! "$TC_CLANG/bin/clang" --version >/dev/null 2>&1; then
+            if [ -f /etc/arch-release ] && ldd "$TC_CLANG/bin/clang" 2>/dev/null | grep -q 'libxml2\.so\.2 => not found'; then
+              if [ "$(id -u)" -eq 0 ]; then
+                pacman -S --needed --noconfirm libxml2-legacy || \
+                  pacman -Sy --needed --noconfirm libxml2-legacy
+              elif sudo -n true 2>/dev/null; then
+                sudo -n pacman -S --needed --noconfirm libxml2-legacy || \
+                  sudo -n pacman -Sy --needed --noconfirm libxml2-legacy
+              fi
+            fi
+            if ! "$TC_CLANG/bin/clang" --version >/dev/null; then
+              ldd "$TC_CLANG/bin/clang" >&2 || true
+              exit 1
+            fi
+          fi
+
+          PREBUILT_RUST=0
+          if [ -x "$TC_RUST/bin/rustc" ] && "$TC_RUST/bin/rustc" --version >/dev/null 2>&1; then
+            PREBUILT_RUST=1
+          else
+            RV_BASE="${RUSTC_VER%.p*}"
+            TMP_RS=$(mktemp -d "${RUNNER_TEMP}/rust.XXXXXX")
+            for ref in main-kernel-2025 main; do
+              for v in "$RUSTC_VER" "$RV_BASE"; do
+                for attempt in 1 2; do
+                  rm -rf "$TMP_RS/git"
+                  if git clone -q --depth=1 --filter=blob:none --no-checkout --branch "$ref" \
+                      https://android.googlesource.com/platform/prebuilts/rust \
+                      "$TMP_RS/git" 2>/dev/null \
+                    && git -C "$TMP_RS/git" sparse-checkout init --cone \
+                    && git -C "$TMP_RS/git" sparse-checkout set "linux-x86/$v" \
+                    && git -C "$TMP_RS/git" checkout -q HEAD 2>/dev/null \
+                    && [ -x "$TMP_RS/git/linux-x86/$v/bin/rustc" ] \
+                    && "$TMP_RS/git/linux-x86/$v/bin/rustc" --version | grep -q "^rustc $RV_BASE"; then
+                    rm -rf "$TC_RUST"
+                    mv "$TMP_RS/git/linux-x86/$v" "$TC_RUST"
+                    PREBUILT_RUST=1
+                    break 3
+                  fi
+                  sleep 3
+                done
+              done
+            done
+            rm -rf "$TMP_RS"
+            if [ "$PREBUILT_RUST" -eq 0 ]; then
+              echo "::warning::Android prebuilt Rust ($RUSTC_VER) unavailable; falling back to rustup $RUST_FALLBACK"
+              rm -rf "$TC_RUST"
+              if ! command -v rustup >/dev/null 2>&1; then
+                curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path
+              fi
+              export PATH="$HOME/.cargo/bin:$PATH"
+              rustup toolchain install "$RUST_FALLBACK" --profile minimal --component rust-src
+              cp -a "$(rustup run "$RUST_FALLBACK" rustc --print sysroot)" "$TC_RUST"
+            fi
+          fi
+          echo "prebuilt_rust=$PREBUILT_RUST" >> "$GITHUB_OUTPUT"
+
+          if [ ! -x "$TC_BINDGEN/bin/bindgen" ]; then
+            if ! command -v cargo >/dev/null 2>&1 && [ ! -x "$HOME/.cargo/bin/cargo" ]; then
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path
+            fi
+            export PATH="$HOME/.cargo/bin:$PATH"
+            rm -rf "$TC_BINDGEN.tmp"
+            cargo install --locked --root "$TC_BINDGEN.tmp" bindgen-cli --version "$BINDGEN_VERSION"
+            rm -rf "$TC_BINDGEN"
+            mv "$TC_BINDGEN.tmp" "$TC_BINDGEN"
+          fi
+
+          flock -u 9
+
+          LIBCLANG_DIR=""
+          for d in "$TC_CLANG/lib" "$TC_CLANG/lib64" \
+            $(ls -d /usr/lib/llvm-*/lib 2>/dev/null | sort -V | tail -n1) /usr/lib; do
+            if [ -d "$d" ] && ls "$d"/libclang*.so* >/dev/null 2>&1; then
+              LIBCLANG_DIR=$(realpath "$d")
+              break
+            fi
+          done
+          if [ -z "$LIBCLANG_DIR" ]; then
+            echo "Failed to locate libclang.so directory for bindgen" >&2
+            exit 1
+          fi
+          SYSROOT=$("$TC_RUST/bin/rustc" --print sysroot)
+          RUST_SRC=$(find "$SYSROOT" -path '*/library/core/src/lib.rs' -print -quit)
+          if [ -z "$RUST_SRC" ]; then
+            echo "Failed to locate Rust library/core/src/lib.rs under $SYSROOT" >&2
+            exit 1
+          fi
+          "$TC_BINDGEN/bin/bindgen" --version >/dev/null
+          echo "LIBCLANG_PATH=$LIBCLANG_DIR" >> "$GITHUB_ENV"
+          echo "RUST_LIB_SRC=${RUST_SRC%/core/src/lib.rs}" >> "$GITHUB_ENV"
+          echo "$TC_CLANG/bin" >> "$GITHUB_PATH"
+          echo "$TC_RUST/bin" >> "$GITHUB_PATH"
+          echo "$TC_BINDGEN/bin" >> "$GITHUB_PATH"
+
+      - name: Save Clang, bindgen, and pahole cache (GitHub-hosted)
+        if: runner.environment == 'github-hosted' && steps.core-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ${{ runner.temp }}/tc/clang-${{ env.CLANG_REV }}
+            ${{ runner.temp }}/tc/bindgen-${{ env.BINDGEN_VERSION }}
+            ${{ runner.temp }}/tc/pahole-${{ env.PAHOLE_TAG }}
+          key: tc-core-612-v2-${{ env.CLANG_REV }}-${{ env.BINDGEN_VERSION }}-${{ env.PAHOLE_TAG }}
+
+      - name: Save prebuilt Rust cache (GitHub-hosted)
+        if: runner.environment == 'github-hosted' && steps.tc-setup.outputs.prebuilt_rust == '1' && steps.rust-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/tc/rust-${{ env.RUSTC_VER }}
+          key: tc-rust-prebuilt-612-v2-${{ env.RUSTC_VER }}
+
+      - name: Run static DT and UAPI checks
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/checks/dtcheck.py --kernel . \
+            --base arch/arm64/boot/dts/vendor/qcom/yupik-taoyao.dts \
+            --overlay arch/arm64/boot/dts/vendor/qcom/taoyao-sm7325-overlay.dtso \
+            --cpp clang
+          PYTHONDONTWRITEBYTECODE=1 UAPICHECK_CC=clang python3 scripts/checks/uapicheck/uapicheck.py check \
+            --tree . --config "arch/arm64/configs/$DEFCONFIG" --github
+          if git fetch -q --depth=1 origin refs/tags/android16-6.12.96_r00:refs/tags/android16-6.12.96_r00 2>/dev/null; then
+            PYTHONDONTWRITEBYTECODE=1 UAPICHECK_CC=clang python3 scripts/checks/uapicheck/uapicheck.py same \
+              --tree . --base-rev android16-6.12.96_r00 \
+              --config arch/arm64/configs/gki_defconfig --github
+          fi
+
+      - name: Integrate SukiSU-Nova
+        if: matrix.ksu_variant == 'SukiSU'
+        run: |
+          set -euo pipefail
+          git init -q KernelSU
+          git -C KernelSU remote add origin "$KSU_REPO"
+          git -C KernelSU fetch -q --depth=1 origin "$KSU_REF"
+          git -C KernelSU checkout -q FETCH_HEAD
+          FULL_SHA=$(git -C KernelSU rev-parse HEAD)
+          if printf '%s' "$KSU_REF" | grep -Eq '^[0-9a-f]{40}$' && [ "$FULL_SHA" != "$KSU_REF" ]; then
+            echo "Fetched commit $FULL_SHA does not match pinned $KSU_REF" >&2
+            exit 1
+          fi
+          KSU_SHA=$(printf '%.8s' "$FULL_SHA")
+          echo "KSU_SHA=$KSU_SHA" >> "$GITHUB_ENV"
+          echo "Integrated SukiSU-Nova commit $FULL_SHA"
+
+          ln -sfn ../KernelSU/kernel drivers/kernelsu
+          grep -q 'kernelsu/' drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || \
+            sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+
+      - name: Build kernel, modules, and DTBs
+        run: |
+          set -euo pipefail
+          CLANG_BIN=$(readlink -f "$(command -v clang)")
+          export CCACHE_COMPRESS=1
+          export CCACHE_SLOPPINESS=file_macro,locale,time_macros
+          export CCACHE_IGNOREOPTIONS='-DBUILD_TIMESTAMP=*'
+          export CCACHE_COMPILERCHECK="string:${CLANG_REV}-$(sha256sum < "$CLANG_BIN" | cut -c1-32)"
+
+          MAKE_ARGS=(
+            O=out
+            ARCH=arm64
+            LLVM=1
+            LLVM_IAS=1
+            "CC=ccache clang"
+            "LOCALVERSION=${VER_SUFFIX}"
+            KBUILD_BUILD_USER=meddax
+            KBUILD_BUILD_HOST=taoyao
+          )
+          if [ -e drivers/kernelsu ]; then
+            MAKE_ARGS+=(
+              "KSU_KERNEL_DIR=$(realpath drivers/kernelsu)"
+              "KSU_BUILD_REF=${KSU_REF}"
+            )
+          fi
+
+          make "${MAKE_ARGS[@]}" rustavailable
+          make "${MAKE_ARGS[@]}" "$DEFCONFIG"
+
+          scripts/config --file out/.config -d LOCALVERSION_AUTO
+          if [ "$KSU_VARIANT" = "SukiSU" ]; then
+            scripts/config --file out/.config -e KSU -e KPROBES -e KPROBE_EVENTS
+          fi
+
+          RLLVM=$(rustc --version --verbose | sed -n 's/^LLVM version: //p')
+          CLLVM=$(clang --version | sed -nE '1s/.*clang version ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p')
+          if [ "$RLLVM" != "$CLLVM" ]; then
+            echo "::warning::rustc LLVM ($RLLVM) != clang LLVM ($CLLVM); disabling CONFIG_RUST_INLINE_HELPERS"
+            scripts/config --file out/.config -d RUST_INLINE_HELPERS
+          fi
+
+          make "${MAKE_ARGS[@]}" olddefconfig
+
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/checks/cfgcheck.py "arch/arm64/configs/$DEFCONFIG" out/.config \
+            --ignore CONFIG_LOCALVERSION CONFIG_LOCALVERSION_AUTO \
+                     CONFIG_KSU CONFIG_KPROBES CONFIG_KPROBE_EVENTS \
+                     CONFIG_RUST_INLINE_HELPERS
+
+          if [ "$KSU_VARIANT" = "SukiSU" ]; then
+            grep -qx 'CONFIG_KSU=y' out/.config || { echo "Missing CONFIG_KSU=y" >&2; exit 1; }
+          fi
+
+          NJOBS="$(nproc)"
+          make -j"$NJOBS" "${MAKE_ARGS[@]}" headers
+          if [ "$KSU_VARIANT" = "SukiSU" ]; then
+            make -j"$NJOBS" "${MAKE_ARGS[@]}" security/selinux/
+          fi
+
+          set +e
+          make -j"$NJOBS" "${MAKE_ARGS[@]}" Image modules dtbs 2>&1 | tee build.log
+          RC=${PIPESTATUS[0]}
+          set -e
+          if [ "$RC" -ne 0 ] || [ ! -f out/arch/arm64/boot/Image ]; then
+            grep -nE -B2 -A3 'error:|Error:|ERROR|FAILED|undefined symbol' build.log | tail -n 150 || true
+            exit 1
+          fi
+          ccache -s || true
+
+      - name: Package and verify AnyKernel3 zip
+        run: |
+          set -euo pipefail
+          export PATH="$PATH:/usr/sbin:/sbin:/usr/bin"
+          REL=$(cat out/include/config/kernel.release)
+          QCOM_DTS="out/arch/arm64/boot/dts/vendor/qcom"
+          GIT_SHA12=$(git rev-parse --short=12 HEAD)
+          BUILD_UTC=$(date -u +"%Y-%m-%d %H:%M:%S UTC")
+
+          STAGE="$RUNNER_TEMP/stage-${KSU_VARIANT}"
+          DBGDIR="$RUNNER_TEMP/debug-${KSU_VARIANT}"
+          rm -rf "$STAGE" "$DBGDIR"
+          mkdir -p "$STAGE/pkg" "$DBGDIR"
+          echo "DBGDIR=$DBGDIR" >> "$GITHUB_ENV"
+
+          TC_AUX="$TC_ROOT/aux"
+          mkdir -p "$TC_AUX"
+          exec 8>"$TC_AUX/.aux.lock"
+          flock 8
+
+          MKDTBO_CACHE="$TC_AUX/mkdtboimg-${MKDTBOIMG_TAG}.py"
+          if [ ! -s "$MKDTBO_CACHE" ]; then
+            MKDTBO_OK=0
+            for attempt in 1 2 3; do
+              rm -rf "$STAGE/libufdt-git"
+              if git clone -q --depth=1 --filter=blob:none --no-checkout --branch "$MKDTBOIMG_TAG" \
+                  https://android.googlesource.com/platform/system/libufdt \
+                  "$STAGE/libufdt-git" \
+                && git -C "$STAGE/libufdt-git" sparse-checkout init --cone \
+                && git -C "$STAGE/libufdt-git" sparse-checkout set utils/src \
+                && git -C "$STAGE/libufdt-git" checkout -q HEAD \
+                && [ -s "$STAGE/libufdt-git/utils/src/mkdtboimg.py" ]; then
+                cp -f "$STAGE/libufdt-git/utils/src/mkdtboimg.py" "$MKDTBO_CACHE.tmp"
+                mv -f "$MKDTBO_CACHE.tmp" "$MKDTBO_CACHE"
+                rm -rf "$STAGE/libufdt-git"
+                MKDTBO_OK=1
+                break
+              fi
+              sleep $(( attempt * 3 ))
+            done
+            if [ "$MKDTBO_OK" -ne 1 ]; then
+              echo "Failed to fetch mkdtboimg.py ($MKDTBOIMG_TAG)" >&2
+              exit 1
+            fi
+          fi
+
+          AK3_CACHE="$TC_AUX/ak3-${AK3_COMMIT}"
+          if [ ! -f "$AK3_CACHE/META-INF/com/google/android/update-binary" ]; then
+            AK3_OK=0
+            for attempt in 1 2 3; do
+              rm -rf "$AK3_CACHE.tmp"
+              git init -q "$AK3_CACHE.tmp"
+              git -C "$AK3_CACHE.tmp" remote add origin https://github.com/osm0sis/AnyKernel3.git
+              if git -C "$AK3_CACHE.tmp" fetch -q --depth=1 origin "$AK3_COMMIT" \
+                && git -C "$AK3_CACHE.tmp" checkout -q FETCH_HEAD; then
+                rm -rf "$AK3_CACHE.tmp/.git" "$AK3_CACHE.tmp/.github" "$AK3_CACHE.tmp/README.md" \
+                  "$AK3_CACHE.tmp/modules" "$AK3_CACHE.tmp/patch" "$AK3_CACHE.tmp/ramdisk"
+                rm -rf "$AK3_CACHE"
+                mv "$AK3_CACHE.tmp" "$AK3_CACHE"
+                AK3_OK=1
+                break
+              fi
+              sleep $(( attempt * 3 ))
+            done
+            if [ "$AK3_OK" -ne 1 ]; then
+              echo "Failed to fetch AnyKernel3 commit $AK3_COMMIT" >&2
+              exit 1
+            fi
+          fi
+          flock -u 8
+
+          cp -f "$MKDTBO_CACHE" "$STAGE/mkdtboimg.py"
+          PYTHONDONTWRITEBYTECODE=1 python3 -m py_compile "$STAGE/mkdtboimg.py"
+
+          cp out/arch/arm64/boot/Image "$STAGE/pkg/Image"
+          cp "$QCOM_DTS/yupik-taoyao.dtb" "$STAGE/pkg/yupik-taoyao.dtb"
+          PYTHONDONTWRITEBYTECODE=1 python3 "$STAGE/mkdtboimg.py" create "$STAGE/pkg/dtbo.img" "$QCOM_DTS/taoyao-sm7325-overlay.dtbo"
+          fdtoverlay -i "$QCOM_DTS/yupik-taoyao.dtb" -o "$STAGE/pkg/merged.dtb" "$QCOM_DTS/taoyao-sm7325-overlay.dtbo"
+
+          cp -f out/.config "$DBGDIR/config"
+          cp -f out/System.map "$DBGDIR/System.map"
+          cp -f out/include/config/kernel.release "$DBGDIR/kernel.release"
+          cp -f "$QCOM_DTS/yupik-taoyao.dtb" "$DBGDIR/yupik-taoyao.dtb"
+          cp -f "$QCOM_DTS/taoyao-sm7325-overlay.dtbo" "$DBGDIR/taoyao-sm7325-overlay.dtbo"
+          cp -f "$STAGE/pkg/merged.dtb" "$DBGDIR/merged.dtb"
+          cp -f build.log "$DBGDIR/build.log"
+
+          make O=out -j"$(nproc)" ARCH=arm64 LLVM=1 LLVM_IAS=1 "LOCALVERSION=${VER_SUFFIX}" \
+            INSTALL_MOD_PATH="$STAGE/modinst" INSTALL_MOD_STRIP=1 modules_install
+
+          MODLIB="$STAGE/modinst/lib/modules/$REL"
+          FLAT="$STAGE/flat/lib/modules/$REL"
+          SEL="$STAGE/sel/lib/modules/$REL"
+          mkdir -p "$FLAT" "$SEL"
+
+          # Verify unique module basenames before flattening
+          DUPES=$(find "$MODLIB" -name '*.ko' -printf '%f\n' | sort | uniq -d)
+          if [ -n "$DUPES" ]; then
+            echo "Duplicate .ko basenames found: $DUPES" >&2
+            exit 1
+          fi
+
+          find "$MODLIB" -name '*.ko' -exec cp -f {} "$FLAT/" \;
+          depmod -b "$STAGE/flat" "$REL"
+
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/gen_vendor_boot_modules.py \
+            --dir "$FLAT" --out "$SEL" --builtin "$MODLIB/modules.builtin"
+          cp -f "$MODLIB/modules.builtin" "$MODLIB/modules.builtin.modinfo" \
+            "$MODLIB/modules.order" "$SEL/" 2>/dev/null || true
+          depmod -b "$STAGE/sel" "$REL"
+
+          # Verify no KUnit modules leaked and vermagic matches kernel.release
+          if compgen -G "$SEL/*kunit*.ko" >/dev/null; then
+            echo "Forbidden KUnit module found in vendor_boot staging" >&2
+            exit 1
+          fi
+          FIRST_KO=""
+          for f in "$SEL/"*.ko; do
+            if [ -f "$f" ]; then
+              FIRST_KO="$f"
+              break
+            fi
+          done
+          if [ -z "$FIRST_KO" ]; then
+            echo "No .ko modules staged in $SEL" >&2
+            exit 1
+          fi
+          VMAGIC_RAW=$(modinfo -F vermagic "$FIRST_KO")
+          VMAGIC="${VMAGIC_RAW%% *}"
+          if [ "$VMAGIC" != "$REL" ]; then
+            echo "Module vermagic ($VMAGIC) != kernel.release ($REL)" >&2
+            exit 1
+          fi
+
+          cp -a "$AK3_CACHE" "$STAGE/ak3"
+          rm -rf "$STAGE/ak3/.github" "$STAGE/ak3/README.md"
+          cp -f anykernel/anykernel.sh "$STAGE/ak3/anykernel.sh"
+          cp -f anykernel/ty-lib.sh "$STAGE/ak3/tools/ty-lib.sh"
+          mkdir -p "$STAGE/ak3/restore"
+          cp -f anykernel/restore/update-binary "$STAGE/ak3/restore/update-binary"
+          cp -f anykernel/restore/restore.sh "$STAGE/ak3/restore/restore.sh"
+          chmod 0755 "$STAGE/ak3/restore/update-binary" "$STAGE/ak3/restore/restore.sh"
+          cp -f COPYING "$STAGE/ak3/LICENSE"
+
+          cp -f "$STAGE/pkg/Image" "$STAGE/ak3/Image"
+          cp -f "$STAGE/pkg/yupik-taoyao.dtb" "$STAGE/ak3/dtb"
+          cp -f "$STAGE/pkg/dtbo.img" "$STAGE/ak3/dtbo.img"
+
+          for meta in modules.dep modules.alias modules.softdep modules.builtin modules.builtin.modinfo; do
+            [ -f "$SEL/$meta" ] || : > "$SEL/$meta"
+          done
+          mkdir -p "$STAGE/ak3/vmods"
+          cp -f "$SEL/"*.ko "$SEL/modules.load" "$SEL/modules.load.recovery" \
+            "$SEL/modules.load.charger" "$SEL/modules.dep" "$SEL/modules.alias" \
+            "$SEL/modules.softdep" "$SEL/modules.builtin" "$SEL/modules.builtin.modinfo" \
+            "$STAGE/ak3/vmods/"
+          printf '%s\n' "$REL" > "$STAGE/ak3/vmods/kernel.release"
+
+          if [ "$KSU_VARIANT" = "none" ]; then
+            KSU_DESC="noksu"
+            KSU_SUFFIX="-noksu"
+            DBG_TAG="noksu"
+          else
+            KSU_DESC="SukiSU-Nova ${KSU_SHA}"
+            KSU_SUFFIX=""
+            DBG_TAG="sukisu"
+          fi
+
+          {
+            printf 'Linux %s, KernelSU: %s, built %s\n' "$REL" "$KSU_DESC" "$BUILD_UTC"
+            printf 'version %s, commit %s\n' "$REL_VER" "$GIT_SHA12"
+          } > "$STAGE/ak3/version"
+
+          ZIPNAME="taoyao-6.12-v${REL_VER}${KSU_SUFFIX}.zip"
+          (cd "$STAGE/ak3" && zip -r9q "$GITHUB_WORKSPACE/$ZIPNAME" .)
+          sha256sum "$ZIPNAME" | tee "$ZIPNAME.sha256"
+
+          {
+            echo "### Build Summary (\`${KSU_VARIANT}\`)"
+            echo "- **Kernel release**: \`${REL}\`"
+            echo "- **KernelSU**: \`${KSU_DESC}\`"
+            echo "- **Flashable archive**: \`${ZIPNAME}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "ZIPNAME=$ZIPNAME" >> "$GITHUB_ENV"
+          echo "ARTNAME=kernel-${ZIPNAME%.zip}" >> "$GITHUB_ENV"
+          echo "DBGNAME=kernel-debug-v${REL_VER}-${DBG_TAG}" >> "$GITHUB_ENV"
+          rm -rf out "$STAGE"
+
+      - name: Upload flashable zip
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ env.ARTNAME }}
+          path: |
+            ${{ env.ZIPNAME }}
+            ${{ env.ZIPNAME }}.sha256
+          retention-days: 30
+
+      - name: Upload debug symbols and DTBs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ env.DBGNAME || format('kernel-debug-{0}-{1}', matrix.ksu_variant, github.run_number) }}
+          path: |
+            ${{ env.DBGDIR || format('{0}/debug-{1}', runner.temp, matrix.ksu_variant) }}/*
+            build.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Clean self-hosted workspace artifacts
+        if: always() && runner.environment != 'github-hosted'
+        run: |
+          rm -rf out KernelSU drivers/kernelsu build.log ./*.zip ./*.sha256 \
+            "$RUNNER_TEMP/stage-${KSU_VARIANT:-}" "$RUNNER_TEMP/debug-${KSU_VARIANT:-}" || true
+          git checkout -- . 2>/dev/null || true
+          git clean -ffdx 2>/dev/null || true
