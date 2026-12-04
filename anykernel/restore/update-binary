@@ -1,0 +1,65 @@
+#!/sbin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Standalone recovery / root update-binary for taoyao-restore-<dir>.zip
+
+OUTFD=$2;
+ZIPFILE=$3;
+
+ui_print() {
+  while [ $# -gt 0 ]; do
+    printf 'ui_print %s\nui_print\n' "$1" >> "/proc/self/fd/$OUTFD";
+    shift;
+  done;
+}
+
+# Recovery has /tmp. A root flasher app runs this in booted Android, where /
+# is read-only and /tmp is often missing: take the first writable one.
+TMP_BASE="${TY_RESTORE_TMP:-}";
+if [ -z "$TMP_BASE" ]; then
+  for d in ${POSTINSTALL:+"$POSTINSTALL/tmp"} /tmp /dev/tmp /data/local/tmp; do
+    [ -d "$d" ] || mkdir -p "$d" 2>/dev/null;
+    if [ -d "$d" ] && [ -w "$d" ]; then
+      TMP_BASE="$d";
+      break;
+    fi;
+  done;
+fi;
+TMP_BASE="${TMP_BASE:-/tmp}";
+TMP_BASE="${TMP_BASE%/}";
+W="$TMP_BASE/taoyao-restore-$$";
+RLOG="$TMP_BASE/taoyao-restore-last.log";
+
+rm -rf "$W";
+mkdir -p "$W/bin" "$W/tools" || {
+  ui_print "!! Unzip failed. Aborting...";
+  exit 1;
+}
+
+if command -v unzip >/dev/null 2>&1; then
+  unzip -o "$ZIPFILE" restore.sh restore.prop SHA256SUMS tools/busybox tools/magiskboot -d "$W" >/dev/null 2>&1;
+elif [ -x /sbin/busybox ]; then
+  /sbin/busybox unzip -o "$ZIPFILE" restore.sh restore.prop SHA256SUMS tools/busybox tools/magiskboot -d "$W" >/dev/null 2>&1;
+fi;
+
+if [ ! -f "$W/restore.sh" ] || [ ! -f "$W/tools/busybox" ]; then
+  ui_print "!! Unzip failed. Aborting...";
+  rm -rf "$W";
+  exit 1;
+fi;
+
+chmod 0755 "$W/tools/busybox" "$W/tools/magiskboot" "$W/restore.sh" 2>/dev/null;
+if ! "$W/tools/busybox" --install -s "$W/bin" 2>/dev/null; then
+  for app in sh ash awk sed grep cut tr head tail wc cat dd od sha256sum stat df sync sleep mkdir rm mv cp ln readlink dirname basename blockdev unzip strings; do
+    ln -sf "$W/tools/busybox" "$W/bin/$app" 2>/dev/null;
+  done;
+fi;
+ln -sf "$W/tools/magiskboot" "$W/bin/magiskboot" 2>/dev/null;
+
+export PATH="$W/bin:$PATH";
+export OUTFD ZIPFILE W RLOG;
+
+"$W/tools/busybox" ash "$W/restore.sh";
+RC=$?;
+rm -rf "$W";
+exit $RC;
