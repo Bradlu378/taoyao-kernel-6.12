@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# uapicheck allowlist for `same`: differences between the unpatched 6.12 base
+# and the taoyao 6.12 kernel tree when compared under a non-taoyao defconfig.
+# Every taoyao-only UAPI layout change must stay behind CONFIG_MACH_XIAOMI_TAOYAO
+# or CONFIG_TARGET_PRODUCT_TAOYAO. Format as in allowlist.txt (columns separated
+# by two or more spaces). Additions are not checked.
