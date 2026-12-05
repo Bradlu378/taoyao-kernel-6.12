@@ -9415,7 +9415,7 @@ int sde_encoder_update_caps_for_cont_splash(struct drm_encoder *encoder,
 	struct sde_encoder_phys *phys_enc;
 	struct drm_bridge *bridge;
 	int ret = 0, i;
-	struct msm_sub_mode sub_mode;
+	struct msm_sub_mode sub_mode = {};
 	enum msm_disp_op disp_op;
 
 	if (!encoder) {
