@@ -9415,7 +9415,7 @@ int sde_encoder_update_caps_for_cont_splash(struct drm_encoder *encoder,
 	struct sde_encoder_phys *phys_enc;
 	struct drm_bridge *bridge;
 	int ret = 0, i;
-	struct msm_sub_mode sub_mode = {};
+	struct msm_sub_mode sub_mode = { 0 };
 	enum msm_disp_op disp_op;
 
 	if (!encoder) {
@@ -9489,6 +9489,11 @@ int sde_encoder_update_caps_for_cont_splash(struct drm_encoder *encoder,
 	drm_mode = &encoder->crtc->state->adjusted_mode;
 	ret = sde_connector_get_mode_info(&sde_conn->base,
 		drm_mode, &sub_mode, &sde_conn_state->mode_info);
+	if (ret && !splash_display->dsc_cnt) {
+		sub_mode.dsc_mode = 0;
+		ret = sde_connector_get_mode_info(&sde_conn->base,
+			drm_mode, &sub_mode, &sde_conn_state->mode_info);
+	}
 	if (ret) {
 		SDE_ERROR_ENC(sde_enc,
 			"conn: ->get_mode_info failed. ret=%d\n", ret);

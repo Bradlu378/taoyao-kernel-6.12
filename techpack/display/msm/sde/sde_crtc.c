@@ -2065,7 +2065,9 @@ static int _sde_crtc_check_panel_stacking(struct drm_crtc *crtc, struct drm_crtc
 	struct drm_connector *conn;
 	struct msm_mode_info mode_info;
 	struct drm_display_mode *adj_mode = &state->adjusted_mode;
-	struct msm_sub_mode sub_mode;
+	struct msm_sub_mode sub_mode = {
+		.spr_mode = MSM_DISPLAY_SPR_MAX,
+	};
 	u32 gcd = 0, num_of_active_lines = 0, num_of_dummy_lines = 0;
 	int rc;
 

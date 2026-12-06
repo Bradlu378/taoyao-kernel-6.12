@@ -1559,6 +1559,7 @@ static void _sde_kms_release_splash_resource(struct sde_kms *sde_kms,
 		return;
 
 	if (splash_display->cont_splash_enabled) {
+		sde_kms_wait_for_frame_transfer_complete(&sde_kms->base, crtc);
 		sde_encoder_update_caps_for_cont_splash(splash_display->encoder,
 				splash_display, false);
 		_sde_kms_free_splash_display_data(sde_kms, splash_display);

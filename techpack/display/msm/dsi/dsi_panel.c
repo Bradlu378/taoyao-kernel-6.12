@@ -3914,7 +3914,7 @@ static int dsi_panel_parse_dsc_params(struct dsi_display_mode *mode,
 	priv_info->dsc.rc_override_v1 = utils->read_bool(utils->data,
 		"qcom,mdss-dsc-rc-override_v1");
 
-	priv_info->dsc.rgb888_link = utils->read_bool(utils->data,
+	priv_info->dsc.rgb888_link |= utils->read_bool(utils->data,
 		"qcom,mdss-dsc-rgb888-link");
 	/* the mode carries the link's format, or a switch to it reads as a bpp change */
 	if (priv_info->dsc.rgb888_link) {

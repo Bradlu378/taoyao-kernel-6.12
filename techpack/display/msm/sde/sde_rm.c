@@ -2297,11 +2297,10 @@ static int _sde_rm_make_dsc_rsvp(struct sde_rm *rm, struct sde_rm_rsvp *rsvp,
 	u8 prev_dsc[MAX_DATA_PATH_PER_DSIPLAY] = {0,};
 
 	/* Check if splash data provided dsc_ids */
-	if (splash_display) {
+	if (splash_display && splash_display->dsc_cnt) {
 		hw_ids = splash_display->dsc_ids;
-		if (splash_display->dsc_cnt)
-			reqs->hw_res.comp_info->comp_type =
-				MSM_DISPLAY_COMPRESSION_DSC;
+		reqs->hw_res.comp_info->comp_type =
+			MSM_DISPLAY_COMPRESSION_DSC;
 		for (i = 0; i < splash_display->dsc_cnt; i++)
 			SDE_DEBUG("splash_data.dsc_ids[%d] = %d\n",
 				i, splash_display->dsc_ids[i]);

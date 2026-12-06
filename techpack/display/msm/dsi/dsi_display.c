@@ -8338,6 +8338,8 @@ static int dsi_display_get_modes_helper(struct dsi_display *display,
 
 		/* Setup widebus support */
 		display_mode.priv_info->widebus_support = ctrl->ctrl->hw.widebus_support;
+		if (ctrl->ctrl->version <= DSI_CTRL_VERSION_2_5)
+			display_mode.priv_info->dsc.rgb888_link = true;
 
 		if (display->cmdline_timing == display_mode.mode_idx) {
 			topology_override = display->cmdline_topology;
@@ -9268,6 +9270,25 @@ int dsi_display_set_mode(struct dsi_display *display,
 		if (!display->panel->cur_mode) {
 			rc = -ENOMEM;
 			goto error;
+		}
+		if (display->is_cont_splash_enabled && display->modes &&
+		    display->panel->num_display_modes) {
+			u32 splash_idx = 0;
+			u32 i;
+
+			if (display->cmdline_timing != NO_OVERRIDE) {
+				for (i = 0; i < display->panel->num_display_modes; i++) {
+					if (display->modes[i].mode_idx ==
+					    display->cmdline_timing) {
+						splash_idx = i;
+						break;
+					}
+				}
+			}
+			*display->panel->cur_mode = display->modes[splash_idx];
+			if (display->panel->disp_op != MSM_DISP_OP_HFI)
+				adjust_timing_by_ctrl_count(display,
+						display->panel->cur_mode, false);
 		}
 	}
 
@@ -10338,13 +10359,6 @@ int dsi_display_enable(struct dsi_display *display)
 
 		dsi_display_config_mgr_for_cont_splash(display);
 
-		rc = dsi_display_splash_res_cleanup(display);
-		if (rc) {
-			DSI_ERR("Continuous splash res cleanup failed, rc=%d\n",
-				rc);
-			return -EINVAL;
-		}
-
 		display->panel->panel_initialized = true;
 		DSI_DEBUG("cont splash enabled, display enable not required\n");
 		dsi_display_panel_id_notification(display);
@@ -10356,7 +10370,7 @@ int dsi_display_enable(struct dsi_display *display)
 		 * Bootloader leaves the panel in 60 Hz continuous splash while
 		 * the first Android commit programs the DSI host for 120 Hz
 		 * with DSI_MODE_FLAG_DMS. Program the panel DDIC timing switch
-		 * before handing off so the boot logo does not tear/corrupt.
+		 * while splash clock and PM votes are still held.
 		 */
 		if (!display->trusted_vm_env &&
 		    (display->panel->cur_mode->dsi_mode_flags & DSI_MODE_FLAG_DMS)) {
@@ -10380,6 +10394,13 @@ int dsi_display_enable(struct dsi_display *display)
 				DSI_ERR("[%s] failed to switch DSI panel on splash handoff, rc=%d\n",
 					display->name, rc);
 			mutex_unlock(&display->display_lock);
+		}
+
+		rc = dsi_display_splash_res_cleanup(display);
+		if (rc) {
+			DSI_ERR("Continuous splash res cleanup failed, rc=%d\n",
+				rc);
+			return -EINVAL;
 		}
 
 		return 0;
