@@ -429,7 +429,9 @@ static int gsx_gesture_ist(struct goodix_ts_core *cd,
 		if (cd->fod_status <= 0 || cd->fod_status == 100 ||
 		    !gsx->fp_event || cd->nonui_status == 2 ||
 		    !(cd->gesture_type & GESTURE_FOD_PRESS)) {
-			ts_debug("not report FOD-DOWN");
+			ts_info("UDFPS: skip gesture down: fod=%d fp=%d nonui=%d mask=%#x",
+				cd->fod_status, gsx->fp_event, cd->nonui_status,
+				cd->gesture_type);
 			break;
 		}
 		fodx = le16_to_cpup((__le16 *)gs_event.gesture_data);
@@ -455,8 +457,11 @@ static int gsx_gesture_ist(struct goodix_ts_core *cd,
 		xiaomi_touch_fod_press(1);
 		break;
 	case GOODIX_GESTURE_FOD_UP:
-		if (!gsx->fp_event || !cd->fod_finger)
+		if (!gsx->fp_event || !cd->fod_finger) {
+			ts_info("UDFPS: skip gesture up: fp=%d finger=%d slot=%u",
+				gsx->fp_event, cd->fod_finger, fod_id);
 			break;
+		}
 		ts_info("fod up, id:%u", fod_id);
 		cd->fod_finger = false;
 		mutex_lock(&input_dev->mutex);
