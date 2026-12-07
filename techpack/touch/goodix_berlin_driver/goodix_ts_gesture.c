@@ -49,8 +49,8 @@ struct gesture_module {
 	atomic_t registered;
 	struct goodix_ts_core *ts_core;
 	struct goodix_ext_module module;
-	/* a gesture event carried the FOD flag (bit 3) */
-	bool fp_event;
+	/* Slot reported for the current screen-off FOD press. */
+	unsigned int fod_slot;
 	/*
 	 * Stock gesture/type and gesture/data nodes: the tap codes that may
 	 * report a key (all of them after each registration) and the last
@@ -413,24 +413,25 @@ static int gsx_gesture_ist(struct goodix_ts_core *cd,
 		goto re_send_ges_cmd;
 	}
 
-	if (gs_event.fp_flag)
-		gsx->fp_event = true;
-
 	/*
 	 * gesture_data[] is the event from byte 8: x, y (le16), overlap
 	 * area, ..., [9] the finger id.
 	 */
 	fod_id = gs_event.gesture_data[9];
-	if (fod_id >= GOODIX_MAX_TOUCH)
-		fod_id = 0;
 
 	switch (gs_event.gesture_type) {
 	case GOODIX_GESTURE_FOD_DOWN:
+		if (cd->fod_finger)
+			break;
+		if (fod_id >= GOODIX_MAX_TOUCH) {
+			ts_info("UDFPS: invalid gesture slot %u", fod_id);
+			break;
+		}
 		if (cd->fod_status <= 0 || cd->fod_status == 100 ||
-		    !gsx->fp_event || cd->nonui_status == 2 ||
+		    !gs_event.fp_flag || cd->nonui_status == 2 ||
 		    !(cd->gesture_type & GESTURE_FOD_PRESS)) {
 			ts_info("UDFPS: skip gesture down: fod=%d fp=%d nonui=%d mask=%#x",
-				cd->fod_status, gsx->fp_event, cd->nonui_status,
+				cd->fod_status, gs_event.fp_flag, cd->nonui_status,
 				cd->gesture_type);
 			break;
 		}
@@ -453,15 +454,15 @@ static int gsx_gesture_ist(struct goodix_ts_core *cd,
 		input_sync(input_dev);
 		mutex_unlock(&input_dev->mutex);
 		cd->fod_finger = true;
-		gsx->fp_event = false;
+		gsx->fod_slot = fod_id;
 		xiaomi_touch_fod_press(1);
 		break;
 	case GOODIX_GESTURE_FOD_UP:
-		if (!gsx->fp_event || !cd->fod_finger) {
-			ts_info("UDFPS: skip gesture up: fp=%d finger=%d slot=%u",
-				gsx->fp_event, cd->fod_finger, fod_id);
+		/* Release the reported slot even if UP lacks the FOD flag. */
+		if (!cd->fod_finger || gsx->fod_slot >= GOODIX_MAX_TOUCH)
 			break;
-		}
+		fod_id = gsx->fod_slot;
+		gsx->fod_slot = GOODIX_MAX_TOUCH;
 		ts_info("fod up, id:%u", fod_id);
 		cd->fod_finger = false;
 		mutex_lock(&input_dev->mutex);
@@ -528,6 +529,7 @@ re_send_ges_cmd:
 static int gsx_gesture_before_suspend(struct goodix_ts_core *cd,
 	struct goodix_ext_module *module)
 {
+	struct gesture_module *gsx = module->priv_data;
 	int ret;
 	const struct goodix_ts_hw_ops *hw_ops = cd->hw_ops;
 
@@ -535,10 +537,13 @@ static int gsx_gesture_before_suspend(struct goodix_ts_core *cd,
 		return EVT_CONTINUE;
 
 	ret = hw_ops->gesture(cd, cd->gesture_enabled);
-	if (ret)
+	if (ret) {
 		ts_err("failed enter gesture mode");
-	else
-		ts_info("enter gesture mode, type[0x%02X]", cd->gesture_type);
+		return EVT_CONTINUE;
+	}
+
+	gsx->fod_slot = GOODIX_MAX_TOUCH;
+	ts_info("enter gesture mode, type[0x%02X]", cd->gesture_type);
 
 	cd->work_status = TP_GESTURE;
 	hw_ops->irq_enable(cd, true);
