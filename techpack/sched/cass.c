@@ -52,7 +52,8 @@ static inline bool cass_foreground(struct task_struct *p)
 	struct kernfs_node *kn;
 	const char *name;
 
-	if ((p->flags & PF_KTHREAD) && p->prio <= MAX_RT_PRIO - 16)
+	if (rt_task(p) &&
+	    (!(p->flags & PF_KTHREAD) || p->prio <= MAX_RT_PRIO - 16))
 		return true;
 
 	tg = task_group(p);
@@ -382,12 +383,14 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync,
 	const struct cpufreq_policy *last_pol = NULL;
 	unsigned long cluster_cap_orig = 0, cluster_cap_pol = 0, cluster_min_cap = 0;
 	int this_cpu = raw_smp_processor_id();
-	unsigned long uc_min, eff_min, fit_util;
+	unsigned long uc_min, uc_max, eff_min, fit_util;
 	bool cluster_is_prime = false;
 	bool has_idle = false, small;
 	int cidx = 0, cpu;
 
-	uc_min = uclamp_eff_value(p, UCLAMP_MIN);
+	uc_max = uclamp_eff_value(p, UCLAMP_MAX);
+	uc_min = min(uclamp_eff_value(p, UCLAMP_MIN), uc_max);
+	p_util = min(p_util, uc_max);
 	eff_min = uc_min * 960 / SCHED_CAPACITY_SCALE;
 	fit_util = max(p_util, eff_min * 1024 / 1280);
 
@@ -458,10 +461,11 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync,
 		curr->cpu = cpu;
 		if ((sync && cpu == this_cpu && cass_nr_runnable(rq) == 1) ||
 		    cass_idle_cpu(cpu, p)) {
-			/* Idle CPUs win unless @p is boosted past this floor or it is the prime */
+			/* Idle fitting CPUs win unless @p is boosted past floor or it is prime */
 			if (!has_idle &&
 			    uc_min <= cluster_min_cap &&
-			    !cluster_is_prime) {
+			    !cluster_is_prime &&
+			    cass_fits(fit_util, cpu)) {
 				best = curr;
 				has_idle = true;
 			}
@@ -472,8 +476,13 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync,
 			if (idle_state)
 				curr->exit_lat += idle_state->exit_latency;
 		} else {
-			/* Skip non-idle CPUs if there's an idle candidate */
+			/* Skip non-idle CPUs if there's an idle fitting candidate */
 			if (has_idle)
+				continue;
+
+			/* Avoid placing an RT task onto a busy CPU it cannot preempt */
+			if (rt && best->cpu >= 0 &&
+			    READ_ONCE(rq->rt.highest_prio.curr) <= p->prio)
 				continue;
 
 			curr->exit_lat = 0;
@@ -501,6 +510,7 @@ static void cass_select_task_rq_fair(void *unused, struct task_struct *p,
 				     int prev_cpu, int sd_flag, int wake_flags,
 				     int *new_cpu)
 {
+	unsigned long p_util;
 	bool sync;
 
 	if (!READ_ONCE(enable))
@@ -514,11 +524,13 @@ static void cass_select_task_rq_fair(void *unused, struct task_struct *p,
 	    unlikely(!cpumask_intersects(p->cpus_ptr, cpu_active_mask)))
 		return;
 
+	p_util = cass_task_util(p);
+
 	/* Light unboosted background wakeups stay with energy aware placement while it runs */
 	if ((wake_flags & WF_TTWU) && !p->in_iowait &&
 	    sched_energy_enabled() &&
 	    !READ_ONCE(this_rq()->rd->overutilized) &&
-	    cass_task_util(p) < READ_ONCE(eas_gate) &&
+	    min(p_util, uclamp_eff_value(p, UCLAMP_MAX)) < READ_ONCE(eas_gate) &&
 	    !uclamp_eff_value(p, UCLAMP_MIN) && !cass_foreground(p) &&
 	    !taoyao_perf_prefer_spread())
 		return;
@@ -528,7 +540,7 @@ static void cass_select_task_rq_fair(void *unused, struct task_struct *p,
 		return;
 
 	sync = (wake_flags & WF_SYNC) && !(current->flags & PF_EXITING);
-	*new_cpu = cass_best_cpu(p, prev_cpu, sync, cass_task_util(p), false);
+	*new_cpu = cass_best_cpu(p, prev_cpu, sync, p_util, false);
 }
 
 static void cass_select_task_rq_rt(void *unused, struct task_struct *p,
@@ -541,7 +553,8 @@ static void cass_select_task_rq_rt(void *unused, struct task_struct *p,
 		return;
 
 	/* Only wakeups and forks pick a CPU; RT tasks have no PELT util of their own */
-	if (!(wake_flags & (WF_TTWU | WF_FORK)) ||
+	if ((wake_flags & WF_CURRENT_CPU) ||
+	    !(wake_flags & (WF_TTWU | WF_FORK)) ||
 	    unlikely(!cpumask_intersects(p->cpus_ptr, cpu_active_mask)))
 		return;
 
@@ -549,21 +562,15 @@ static void cass_select_task_rq_rt(void *unused, struct task_struct *p,
 	*new_cpu = cass_best_cpu(p, prev_cpu, sync, 0, true);
 }
 
-/* PELT forgets the work of ended tasks, so a cluster's busy share keeps a floor under the clock */
+/* PELT forgets the work of ended tasks, so a CPU's busy share keeps a floor under the clock */
 static void cass_cpu_util_cfs_boost(void *unused, int cpu, unsigned long *ret)
 {
 	u64 win = (u64)READ_ONCE(busy_window_ms) * NSEC_PER_MSEC;
 	struct cfs_rq *cfs_rq = &cpu_rq(cpu)->cfs;
-	struct cpufreq_policy *policy;
 	unsigned long util, cap = arch_scale_cpu_capacity(cpu);
-	u64 now, busy = 0, last, before;
-	int i;
+	u64 busy, before;
 
 	if (!win || !READ_ONCE(cfs_rq->h_nr_runnable))
-		return;
-
-	policy = cpufreq_cpu_get_raw(cpu);
-	if (!policy)
 		return;
 
 	/* The kernel's own value first, as cpu_util(cpu, NULL, -1, 1) gives it */
@@ -572,16 +579,14 @@ static void cass_cpu_util_cfs_boost(void *unused, int cpu, unsigned long *ret)
 		util = max_t(unsigned long, util, READ_ONCE(cfs_rq->avg.util_est));
 	util = min(util, cap);
 
-	now = sched_clock();
-	for_each_cpu(i, policy->related_cpus) {
-		cass_busy_windows(i, now, win, &last, &before);
-		busy = max(busy, last);
-	}
+	cass_busy_windows(cpu, sched_clock(), win, &busy, &before);
 	busy = min(busy, win);
 
 	/*
-	 * Busy share times capacity at the current clock = the work the cluster did,
+	 * Busy share times capacity at the current clock = the work this CPU did,
 	 * scaled by 1.125x so >90%-busy short-task bursts step up to Fmax while <90% never latches.
+	 * Keeping this per-CPU preserves migrate_util ranking in find_busiest_queue() while
+	 * sugov_next_freq_shared() still takes the cluster maximum in O(N) instead of O(N^2).
 	 */
 	busy = div64_u64(busy * cap * READ_ONCE(per_cpu(arch_freq_scale, cpu)),
 			 win * (SCHED_CAPACITY_SCALE + (SCHED_CAPACITY_SCALE >> 3)));

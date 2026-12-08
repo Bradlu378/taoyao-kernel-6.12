@@ -89,22 +89,31 @@ static void screen_idle_register(struct work_struct *work)
 {
 	struct drm_panel *panel = ERR_PTR(-ENODEV);
 	int i, count = of_count_phandle_with_args(panel_np, "qcom,display-panels", NULL);
+	bool defer = false;
 
 	for (i = 0; i < count; i++) {
 		struct device_node *node = of_parse_phandle(panel_np, "qcom,display-panels", i);
+		struct drm_panel *cand;
 
-		panel = of_drm_find_panel(node);
+		if (!node)
+			continue;
+		cand = of_drm_find_panel(node);
 		of_node_put(node);
-		if (!IS_ERR(panel))
+		if (!IS_ERR(cand)) {
+			panel = cand;
 			break;
+		}
+		if (PTR_ERR(cand) == -EPROBE_DEFER)
+			defer = true;
 	}
 
 	if (IS_ERR(panel)) {
-		if (PTR_ERR(panel) == -EPROBE_DEFER && retries-- > 0) {
+		if (defer && retries-- > 0) {
 			schedule_delayed_work(&register_dw, 5 * HZ);
 			return;
 		}
-		pr_err("screen_idle: no active panel: %ld\n", PTR_ERR(panel));
+		pr_err("screen_idle: no active panel: %ld\n",
+		       defer ? -EPROBE_DEFER : PTR_ERR(panel));
 		goto release;
 	}
 
