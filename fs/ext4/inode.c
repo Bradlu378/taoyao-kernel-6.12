@@ -678,8 +678,7 @@ int ext4_map_blocks(handle_t *handle, struct inode *inode,
 	down_read(&EXT4_I(inode)->i_data_sem);
 	retval = ext4_map_query_blocks(handle, inode, map);
 	up_read((&EXT4_I(inode)->i_data_sem));
-	if (retval <= 0 || sb_rdonly(inode->i_sb))
-		goto has_blocks;
+	goto has_blocks;
 
 found:
 	if (retval > 0 && map->m_flags & EXT4_MAP_MAPPED) {

@@ -2115,7 +2115,7 @@ static inline int fuse_bpf_run(struct bpf_prog *prog, struct fuse_bpf_args *fba)
 	struct fuse_err_ret fer = {0};					\
 	struct fuse_inode *fuse_inode = get_fuse_inode(inode);		\
 									\
-	if (unlikely(fuse_inode && fuse_inode->backing_inode)) {	\
+	if (likely(fuse_inode && fuse_inode->backing_inode)) {		\
 		int ext_flags;						\
 		struct fuse_mount *fm = get_fuse_mount(inode);		\
 		io feo = {0};						\

@@ -22,7 +22,7 @@ static void fuse_file_accessed(struct file *file)
 
 static inline void fuse_passthrough_flush_dirty(struct inode *inode)
 {
-	if (unlikely(!mapping_empty(inode->i_mapping) ||
+	if (unlikely(mapping_tagged(inode->i_mapping, PAGECACHE_TAG_DIRTY) ||
 		     (READ_ONCE(inode->i_state) & I_DIRTY)))
 		write_inode_now(inode, 1);
 }

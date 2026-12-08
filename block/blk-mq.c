@@ -2753,9 +2753,10 @@ static void blk_mq_insert_request(struct request *rq, blk_insert_t flags)
 	}
 }
 
-static void blk_mq_bio_to_request(struct request *rq, struct bio *bio,
+static bool blk_mq_bio_to_request(struct request *rq, struct bio *bio,
 		unsigned int nr_segs)
 {
+	gfp_t gfp = (bio->bi_opf & REQ_NOWAIT) ? GFP_NOWAIT : GFP_NOIO;
 	int err;
 
 	if (bio->bi_opf & REQ_RAHEAD)
@@ -2767,11 +2768,15 @@ static void blk_mq_bio_to_request(struct request *rq, struct bio *bio,
 		rq->nr_integrity_segments = blk_rq_count_integrity_sg(rq->q,
 								      bio);
 
-	/* This can't fail, since GFP_NOIO includes __GFP_DIRECT_RECLAIM. */
-	err = blk_crypto_rq_bio_prep(rq, bio, GFP_NOIO);
-	WARN_ON_ONCE(err);
+	/* GFP_NOIO includes __GFP_DIRECT_RECLAIM; only REQ_NOWAIT can fail. */
+	err = blk_crypto_rq_bio_prep(rq, bio, gfp);
+	if (unlikely(err)) {
+		WARN_ON_ONCE(!(bio->bi_opf & REQ_NOWAIT));
+		return false;
+	}
 
 	blk_account_io_start(rq);
+	return true;
 }
 
 static blk_status_t __blk_mq_issue_directly(struct blk_mq_hw_ctx *hctx,
@@ -3237,10 +3242,15 @@ new_request:
 
 	rq_qos_track(q, rq, bio);
 
-	blk_mq_bio_to_request(rq, bio, nr_segs);
+	if (unlikely(!blk_mq_bio_to_request(rq, bio, nr_segs))) {
+		bio_wouldblock_error(bio);
+		blk_mq_free_request(rq);
+		return;
+	}
 
 	ret = blk_crypto_rq_get_keyslot(rq);
 	if (ret != BLK_STS_OK) {
+		blk_account_io_done(rq, blk_time_get_ns());
 		bio->bi_status = ret;
 		bio_endio(bio);
 		blk_mq_free_request(rq);

@@ -1580,11 +1580,13 @@ static int ufs_qcom_mod_min_cpufreq(unsigned int cpu, s32 new_val)
 	int ret = 0;
 	struct freq_qos_request *qos_req;
 
+	if (cpu >= nr_cpu_ids)
+		return -EINVAL;
+
 	cpus_read_lock();
-	if (cpu_online(cpu)) {
-		qos_req = &per_cpu(qos_min_req, cpu);
+	qos_req = &per_cpu(qos_min_req, cpu);
+	if (freq_qos_request_active(qos_req))
 		ret = freq_qos_update_request(qos_req, new_val);
-	}
 	cpus_read_unlock();
 	return ret;
 }
@@ -4136,7 +4138,7 @@ static int ufs_qcom_init(struct ufs_hba *hba)
 
 	err = ufs_qcom_ice_init(host);
 	if (err)
-		goto out_variant_clear;
+		goto out_disable_parent_vreg;
 
 	/*
 	 * Instantiate crypto capabilities for wrapped keys.
@@ -4837,17 +4839,22 @@ int ufs_qcom_testbus_config(struct ufs_qcom_host *host)
 	int reg;
 	int offset;
 	u32 mask = TEST_BUS_SUB_SEL_MASK;
-	unsigned long flags;
+	unsigned long flags = 0;
 	struct ufs_hba *hba;
+	bool lock;
 
 	if (!host)
 		return -EINVAL;
 	hba = host->hba;
-	if (in_task())
+	lock = in_task();
+	if (lock)
 		spin_lock_irqsave(hba->host->host_lock, flags);
 
-	if (!ufs_qcom_testbus_cfg_is_ok(host))
+	if (!ufs_qcom_testbus_cfg_is_ok(host)) {
+		if (lock)
+			spin_unlock_irqrestore(hba->host->host_lock, flags);
 		return -EPERM;
+	}
 
 	switch (host->testbus.select_major) {
 	case TSTBUS_UAWM:
@@ -4907,7 +4914,7 @@ int ufs_qcom_testbus_config(struct ufs_qcom_host *host)
 	}
 	mask <<= offset;
 
-	if (in_task())
+	if (lock)
 		spin_unlock_irqrestore(hba->host->host_lock, flags);
 
 	ufshcd_rmwl(host->hba, TEST_BUS_SEL,

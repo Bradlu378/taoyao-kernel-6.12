@@ -885,7 +885,7 @@ static void verity_submit_prefetch(struct dm_verity *v, struct dm_verity_io *io,
 	unsigned int n_blocks = io->n_blocks;
 	struct dm_verity_prefetch_work *pw;
 
-	if (v->levels <= 1 || !READ_ONCE(dm_verity_prefetch_cluster))
+	if (v->levels <= 1)
 		return;
 
 	if (v->validated_blocks) {

@@ -724,8 +724,11 @@ int elv_iosched_load_module(struct gendisk *disk, const char *buf,
 	found = __elevator_find(name);
 	spin_unlock(&elv_list_lock);
 
-	if (!found && strcmp(name, "ssg"))
+	if (!found) {
+		if (!strcmp(name, "ssg"))
+			return -EINVAL;
 		request_module("%s-iosched", name);
+	}
 
 	return 0;
 }

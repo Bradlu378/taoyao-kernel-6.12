@@ -252,6 +252,11 @@ static bool bio_crypt_check_alignment(struct bio *bio)
 
 blk_status_t __blk_crypto_rq_get_keyslot(struct request *rq)
 {
+	if (rq->cmd_flags & REQ_NOWAIT)
+		return blk_crypto_get_keyslot_nowait(rq->q->crypto_profile,
+						     rq->crypt_ctx->bc_key,
+						     &rq->crypt_keyslot);
+
 	return blk_crypto_get_keyslot(rq->q->crypto_profile,
 				      rq->crypt_ctx->bc_key,
 				      &rq->crypt_keyslot);
@@ -318,6 +323,10 @@ bool __blk_crypto_bio_prep(struct bio **bio_ptr)
 	if (blk_crypto_config_supported_natively(bio->bi_bdev,
 						 &bc_key->crypto_cfg))
 		return true;
+	if (bio->bi_opf & REQ_NOWAIT) {
+		bio->bi_status = BLK_STS_AGAIN;
+		goto fail;
+	}
 	if (blk_crypto_fallback_bio_prep(bio_ptr))
 		return true;
 fail:
@@ -329,6 +338,8 @@ int __blk_crypto_rq_bio_prep(struct request *rq, struct bio *bio,
 			     gfp_t gfp_mask)
 {
 	if (!rq->crypt_ctx) {
+		if (bio->bi_opf & REQ_NOWAIT)
+			gfp_mask &= ~__GFP_DIRECT_RECLAIM;
 		rq->crypt_ctx = mempool_alloc(bio_crypt_ctx_pool, gfp_mask);
 		if (!rq->crypt_ctx)
 			return -ENOMEM;

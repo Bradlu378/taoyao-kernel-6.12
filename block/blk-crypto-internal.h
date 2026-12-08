@@ -74,6 +74,9 @@ static inline bool blk_crypto_rq_has_keyslot(struct request *rq)
 blk_status_t blk_crypto_get_keyslot(struct blk_crypto_profile *profile,
 				    const struct blk_crypto_key *key,
 				    struct blk_crypto_keyslot **slot_ptr);
+blk_status_t blk_crypto_get_keyslot_nowait(struct blk_crypto_profile *profile,
+					   const struct blk_crypto_key *key,
+					   struct blk_crypto_keyslot **slot_ptr);
 
 void blk_crypto_put_keyslot(struct blk_crypto_keyslot *slot);
 

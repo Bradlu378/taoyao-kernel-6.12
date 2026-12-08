@@ -331,11 +331,11 @@ EXPORT_SYMBOL_GPL(qcom_ice_suspend);
  */
 static int translate_hwkm_slot(struct qcom_ice *ice, int slot)
 {
-	if (!ice->use_hwkm)
-		return slot;
-
 	int offset = 0;
 	u32 hwkm_version = 0;
+
+	if (!ice->use_hwkm)
+		return slot;
 
 	if (ice->hwkm_init_complete) {
 		hwkm_version = qcom_ice_readl(ice, HWKM_OFFSET(QTI_HWKM_ICE_RG_IPCAT_VERSION));
@@ -352,8 +352,10 @@ static int qcom_ice_program_wrapped_key(struct qcom_ice *ice,
 {
 	int hwkm_slot;
 	int err;
+#if !IS_ENABLED(CONFIG_QTI_HW_KEY_MANAGER_V1)
 	union crypto_cfg cfg;
 	struct qtee_shm shm;
+#endif
 
 	hwkm_slot = translate_hwkm_slot(ice, slot);
 
@@ -371,8 +373,7 @@ static int qcom_ice_program_wrapped_key(struct qcom_ice *ice,
 	}
 
 	return err;
-#endif
-
+#else
 	memset(&cfg, 0, sizeof(cfg));
 	cfg.dusize = data_unit_size;
 	cfg.capidx = QCOM_SCM_ICE_CIPHER_AES_256_XTS;
@@ -416,6 +417,7 @@ free_shm:
 	qtee_shmbridge_inv_shm_buf(&shm);
 	qtee_shmbridge_free_shm(&shm);
 	return err;
+#endif
 }
 
 int qcom_ice_program_key_hwkm(struct qcom_ice *ice,
@@ -424,7 +426,6 @@ int qcom_ice_program_key_hwkm(struct qcom_ice *ice,
 			      u8 data_unit_size, int slot)
 {
 	struct device *dev = ice->dev;
-	int err = 0;
 
 	/* Only AES-256-XTS has been tested so far. */
 	if (algorithm_id != QCOM_ICE_CRYPTO_ALG_AES_XTS ||
@@ -436,20 +437,13 @@ int qcom_ice_program_key_hwkm(struct qcom_ice *ice,
 		return -EINVAL;
 	}
 
-	/*
-	 * Only wrapped keys are programmed here (the UFS crypto profile
-	 * declares no other type); any other key used to "succeed" with the
-	 * slot left unprogrammed.
-	 */
 	if (bkey->crypto_cfg.key_type != BLK_CRYPTO_KEY_TYPE_HW_WRAPPED) {
 		dev_err_ratelimited(dev, "Unsupported key type %d\n",
 				    bkey->crypto_cfg.key_type);
 		return -EOPNOTSUPP;
 	}
 
-	err = qcom_ice_program_wrapped_key(ice, bkey, data_unit_size, slot);
-
-	return err;
+	return qcom_ice_program_wrapped_key(ice, bkey, data_unit_size, slot);
 }
 EXPORT_SYMBOL_GPL(qcom_ice_program_key_hwkm);
 
@@ -495,25 +489,25 @@ EXPORT_SYMBOL_GPL(qcom_ice_program_key);
 
 int qcom_ice_evict_key(struct qcom_ice *ice, int slot)
 {
-	int hwkm_slot = slot;
-
 #if IS_ENABLED(CONFIG_QTI_HW_KEY_MANAGER_V1)
-	return qcom_hwkm_invalidate_key(slot);
+	if (ice->use_hwkm)
+		return qcom_hwkm_invalidate_key(slot);
 #endif
+	{
+		int hwkm_slot = slot;
 
-	if (ice->use_hwkm) {
-		hwkm_slot = translate_hwkm_slot(ice, slot);
-	/*
-	 * Ignore calls to evict key when HWKM is supported and hwkm init
-	 * is not yet done. This is to avoid the clearing all slots call
-	 * during a storage reset when ICE is still in legacy mode. HWKM slave
-	 * in ICE takes care of zeroing out the keytable on reset.
-	 */
-		if (!ice->hwkm_init_complete)
-			return 0;
+		if (ice->use_hwkm) {
+			hwkm_slot = translate_hwkm_slot(ice, slot);
+			/*
+			 * Ignore calls to evict key when HWKM is supported and
+			 * hwkm init is not yet done.
+			 */
+			if (!ice->hwkm_init_complete)
+				return 0;
+		}
+
+		return qcom_scm_clear_ice_key(hwkm_slot, 0);
 	}
-
-	return qcom_scm_clear_ice_key(hwkm_slot, 0);
 }
 EXPORT_SYMBOL_GPL(qcom_ice_evict_key);
 
@@ -527,48 +521,50 @@ int qcom_ice_derive_sw_secret(struct qcom_ice *ice, const u8 wkey[],
 			      unsigned int wkey_size,
 			      u8 sw_secret[BLK_CRYPTO_SW_SECRET_SIZE])
 {
-	int err = 0;
-	struct qtee_shm shm_key, shm_secret;
-
 #if IS_ENABLED(CONFIG_QTI_HW_KEY_MANAGER_V1)
-	return qcom_hwkm_derive_raw_secret_platform(wkey,
-				wkey_size, sw_secret, BLK_CRYPTO_SW_SECRET_SIZE);
+	if (ice->use_hwkm)
+		return qcom_hwkm_derive_raw_secret_platform(wkey,
+					wkey_size, sw_secret,
+					BLK_CRYPTO_SW_SECRET_SIZE);
 #endif
+	{
+		int err = 0;
+		struct qtee_shm shm_key, shm_secret;
 
-	/*
-	 * The following logic for shmbridge will be taken care in SCM driver
-	 * in upstream. For now, handle it in the ICE driver downstream until
-	 * wrapped key upstream effort is complete.
-	 */
-	err = qtee_shmbridge_allocate_shm(wkey_size, &shm_key);
-	if (err)
-		return -ENOMEM;
+		err = qtee_shmbridge_allocate_shm(wkey_size, &shm_key);
+		if (err)
+			return -ENOMEM;
 
-	err = qtee_shmbridge_allocate_shm(BLK_CRYPTO_SW_SECRET_SIZE, &shm_secret);
-	if (err)
-		goto free_key;
+		err = qtee_shmbridge_allocate_shm(BLK_CRYPTO_SW_SECRET_SIZE,
+						  &shm_secret);
+		if (err)
+			goto free_key;
 
-	memcpy(shm_key.vaddr, wkey, wkey_size);
-	qtee_shmbridge_flush_shm_buf(&shm_key);
+		memcpy(shm_key.vaddr, wkey, wkey_size);
+		qtee_shmbridge_flush_shm_buf(&shm_key);
 
-	memset(shm_secret.vaddr, 0, BLK_CRYPTO_SW_SECRET_SIZE);
-	qtee_shmbridge_flush_shm_buf(&shm_secret);
+		memset(shm_secret.vaddr, 0, BLK_CRYPTO_SW_SECRET_SIZE);
+		qtee_shmbridge_flush_shm_buf(&shm_secret);
 
-	err = qcom_scm_derive_sw_secret(shm_key.paddr, wkey_size,
-					shm_secret.paddr, BLK_CRYPTO_SW_SECRET_SIZE);
+		err = qcom_scm_derive_sw_secret(shm_key.paddr, wkey_size,
+						shm_secret.paddr,
+						BLK_CRYPTO_SW_SECRET_SIZE);
 
-	qtee_shmbridge_inv_shm_buf(&shm_secret);
-	qtee_shmbridge_inv_shm_buf(&shm_key);
+		qtee_shmbridge_inv_shm_buf(&shm_secret);
+		qtee_shmbridge_inv_shm_buf(&shm_key);
 
-	if (err)
-		pr_err("%s:SCM call error for raw secret: 0x%x\n", __func__, err);
-	else
-		memcpy(sw_secret, shm_secret.vaddr, BLK_CRYPTO_SW_SECRET_SIZE);
+		if (err)
+			pr_err("%s:SCM call error for raw secret: 0x%x\n",
+			       __func__, err);
+		else
+			memcpy(sw_secret, shm_secret.vaddr,
+			       BLK_CRYPTO_SW_SECRET_SIZE);
 
-	qtee_shmbridge_free_shm(&shm_secret);
+		qtee_shmbridge_free_shm(&shm_secret);
 free_key:
-	qtee_shmbridge_free_shm(&shm_key);
-	return err;
+		qtee_shmbridge_free_shm(&shm_key);
+		return err;
+	}
 }
 EXPORT_SYMBOL_GPL(qcom_ice_derive_sw_secret);
 
@@ -592,7 +588,13 @@ static struct qcom_ice *qcom_ice_create(struct device *dev,
 	engine->dev = dev;
 	engine->base = base;
 
-	engine->handle_clks = false;
+	engine->use_hwkm = of_property_read_bool(dev->of_node,
+						 "qcom,ice-use-hwkm");
+#if IS_ENABLED(CONFIG_QTI_HW_KEY_MANAGER_V1)
+	if (engine->use_hwkm && !qcom_hwkm_is_ready())
+		return ERR_PTR(-EPROBE_DEFER);
+#endif
+
 	engine->handle_clks = of_property_read_bool(dev->of_node,
 						 "qcom,ice-handle-clks");
 	/*
@@ -611,9 +613,6 @@ static struct qcom_ice *qcom_ice_create(struct device *dev,
 		if (IS_ERR(engine->core_clk))
 			return ERR_CAST(engine->core_clk);
 	}
-
-	engine->use_hwkm = of_property_read_bool(dev->of_node,
-						 "qcom,ice-use-hwkm");
 
 	if (!qcom_ice_check_supported(engine))
 		return ERR_PTR(-EOPNOTSUPP);
@@ -739,5 +738,6 @@ static struct platform_driver qcom_ice_driver = {
 
 module_platform_driver(qcom_ice_driver);
 
+MODULE_SOFTDEP("pre: hwkm");
 MODULE_DESCRIPTION("Qualcomm Inline Crypto Engine driver");
 MODULE_LICENSE("GPL");

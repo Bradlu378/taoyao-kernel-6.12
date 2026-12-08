@@ -245,6 +245,28 @@ EXPORT_SYMBOL_GPL(blk_crypto_keyslot_index);
  * Return: BLK_STS_OK on success, meaning that either a keyslot was allocated or
  *	   one wasn't needed; or a blk_status_t error on failure.
  */
+blk_status_t blk_crypto_get_keyslot_nowait(struct blk_crypto_profile *profile,
+					   const struct blk_crypto_key *key,
+					   struct blk_crypto_keyslot **slot_ptr)
+{
+	struct blk_crypto_keyslot *slot;
+
+	*slot_ptr = NULL;
+
+	if (profile->num_slots == 0)
+		return BLK_STS_OK;
+
+	if (!down_read_trylock(&profile->lock))
+		return BLK_STS_AGAIN;
+	slot = blk_crypto_find_and_grab_keyslot(profile, key);
+	up_read(&profile->lock);
+	if (!slot)
+		return BLK_STS_AGAIN;
+
+	*slot_ptr = slot;
+	return BLK_STS_OK;
+}
+
 blk_status_t blk_crypto_get_keyslot(struct blk_crypto_profile *profile,
 				    const struct blk_crypto_key *key,
 				    struct blk_crypto_keyslot **slot_ptr)

@@ -5183,7 +5183,7 @@ static ssize_t f2fs_dio_write_iter(struct kiocb *iocb, struct iov_iter *from,
 	if (IS_ERR_OR_NULL(dio)) {
 		ret = PTR_ERR_OR_ZERO(dio);
 		if (ret == -ENOTBLK)
-			ret = 0;
+			ret = overwrite ? -EAGAIN : 0;
 		if (ret != -EIOCBQUEUED)
 			dec_page_count(sbi, F2FS_DIO_WRITE);
 	} else {
@@ -5206,6 +5206,8 @@ static ssize_t f2fs_dio_write_iter(struct kiocb *iocb, struct iov_iter *from,
 		loff_t bufio_start_pos = iocb->ki_pos;
 
 		if (overwrite) {
+			if (ret == 0)
+				ret = -EAGAIN;
 			*may_need_sync = false;
 			goto out;
 		}

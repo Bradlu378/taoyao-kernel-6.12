@@ -289,6 +289,7 @@ struct hwkm_rsp {
 	};
 };
 
+bool qcom_hwkm_is_ready(void);
 int qcom_hwkm_program_key(void __iomem *base,
 			   const struct blk_crypto_key *key,
 			   unsigned int slot,

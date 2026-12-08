@@ -23,11 +23,12 @@ static void ufs_qcom_phy_bsp_tuning(struct ufs_qcom_phy *ufs_qcom_phy)
 	for (i = 0; i < ufs_qcom_phy->tuning.count; i++) {
 		/* device_id == 0 means apply the setting for all vendors */
 		if (!entries[i].device_id ||
-			entries[i].device_id == ufs_qcom_phy->device_id)
+		    entries[i].device_id == ufs_qcom_phy->device_id) {
 			writel_relaxed(entries[i].tuning_val,
 				ufs_qcom_phy->mmio + entries[i].reg_offset);
 			dev_dbg(dev, "ufs phy tuning: offset=0x%x, val=0x%x\n",
 				entries[i].reg_offset, entries[i].tuning_val);
+		}
 	}
 }
 
@@ -38,18 +39,19 @@ static int ufs_qcom_phy_qmp_v4_phy_calibrate(struct phy *generic_phy)
 	bool is_g4, is_rate_B;
 	int err;
 
+	if (ufs_qcom_phy->submode != UFS_QCOM_PHY_SUBMODE_NON_G4 &&
+	    ufs_qcom_phy->submode != UFS_QCOM_PHY_SUBMODE_G4) {
+		dev_err(dev, "%s: unsupported submode %d.\n",
+			__func__, ufs_qcom_phy->submode);
+		return -EOPNOTSUPP;
+	}
+
+	is_g4 = (ufs_qcom_phy->submode == UFS_QCOM_PHY_SUBMODE_G4);
+
 	err = reset_control_assert(ufs_qcom_phy->ufs_reset);
 	if (err) {
 		dev_err(dev, "Failed to assert UFS PHY reset %d\n", err);
 		goto out;
-	}
-
-	/* For UFS PHY's submode, 1 = G4, 0 = non-G4 */
-	is_g4 = !!ufs_qcom_phy->submode;
-	if (is_g4 != UFS_QCOM_PHY_SUBMODE_G4 &&
-		is_g4 != UFS_QCOM_PHY_SUBMODE_G5) {
-		dev_err(dev, "%s: unsupported submode.\n", __func__);
-		return -EOPNOTSUPP;
 	}
 
 	is_rate_B = (ufs_qcom_phy->mode == PHY_MODE_UFS_HS_B) ? true : false;
