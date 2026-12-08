@@ -47,7 +47,7 @@ struct cfg_value_store {
 	qdf_list_node_t node;
 	qdf_atomic_t users;
 	struct cfg_values values;
-#if WLAN_DEBUG
+#ifdef WLAN_DEBUG
 	char *ini_buf;
 #endif
 };
@@ -426,7 +426,7 @@ static QDF_STATUS cfg_ini_section_handler(void *context, const char *name)
 	return QDF_STATUS_SUCCESS;
 }
 
-#if WLAN_DEBUG
+#ifdef WLAN_DEBUG
 static void cfg_ini_buf_free(struct cfg_value_store *store)
 {
 	qdf_mem_free(store->ini_buf);

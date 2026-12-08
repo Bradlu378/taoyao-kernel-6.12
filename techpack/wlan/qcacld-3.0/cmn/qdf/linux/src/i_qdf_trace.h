@@ -124,8 +124,10 @@
 		} \
 	} while (0)
 #else
-#define __QDF_TRACE_RATE_LIMITED(arg ...) ({true; })
-#define __QDF_TRACE_HEX_DUMP_RATE_LIMITED(arg ...)
+#define __QDF_TRACE_RATE_LIMITED(arg ...) \
+	({ if (0) __qdf_trace_dummy(arg); true; })
+#define __QDF_TRACE_HEX_DUMP_RATE_LIMITED(arg ...) \
+	do { if (0) __qdf_trace_hexdump_dummy(arg); } while (0)
 #endif
 
 #define __QDF_TRACE_NO_FL(log_level, module_id, format, args...) \
@@ -492,14 +494,14 @@ static inline void __qdf_bug(void)
 
 #else /* PANIC_ON_BUG */
 
-#define QDF_DEBUG_PANIC(reason...) \
-	do { \
-		/* no-op */ \
-	} while (false)
+#define QDF_DEBUG_PANIC(reason_fmt, args...) \
+	QDF_DEBUG_PANIC_FL(__func__, __LINE__, reason_fmt, ## args)
 
 #define QDF_DEBUG_PANIC_FL(func, line, fmt, args...) \
 	do { \
-		/* no-op */ \
+		if (0) \
+			pr_err("WLAN Panic @ %s:%d: " fmt "\n", \
+			       func, line, ##args); \
 	} while (false)
 
 #define QDF_BUG(_condition) \

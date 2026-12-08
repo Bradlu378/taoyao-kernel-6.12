@@ -146,6 +146,9 @@ int ipa_ipc_logs_register_each_page(char *region_name)
 	int entry_num = 1;
 	int len_out = 0;
 
+	if (!ipc_ctxt)
+		return 0;
+
 	do {
 		mutex_lock(&region_list_mutex);
 		entry = ipa_ssr_driver_dump_find_next_free_entry();
@@ -161,6 +164,10 @@ int ipa_ipc_logs_register_each_page(char *region_name)
 		if (ipc_buf[entry_num - 1]) {
 			len_out = ipc_log_extract(ipc_ctxt, ipc_buf[entry_num - 1],
 			IPA_ELF_CHUNK_SIZE);
+			if (len_out <= 0) {
+				mutex_unlock(&region_list_mutex);
+				break;
+			}
 			entry->buffer_pointer = ipc_buf[entry_num - 1];
 			entry->buffer_size = len_out;
 			strscpy(entry->region_name, region_name, sizeof(entry->region_name));
