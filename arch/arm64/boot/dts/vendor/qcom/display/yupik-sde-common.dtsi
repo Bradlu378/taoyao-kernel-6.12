@@ -181,8 +181,8 @@
 
 		qcom,sde-cdp-setting = <1 1>, <1 0>;
 
-		qcom,sde-qos-cpu-mask = <0x70>;
-		qcom,sde-qos-cpu-mask-performance = <0x70>;
+		qcom,sde-qos-cpu-mask = <0x10>;
+		qcom,sde-qos-cpu-mask-performance = <0x30>;
 		qcom,sde-qos-cpu-dma-latency = <45>;
 		qcom,sde-qos-cpu-irq-latency = <45>;
 
