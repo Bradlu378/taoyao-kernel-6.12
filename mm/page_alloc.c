@@ -6133,7 +6133,7 @@ static int zone_batchsize(struct zone *zone)
 #endif
 }
 
-static int percpu_pagelist_high_fraction = 128;
+static int percpu_pagelist_high_fraction;
 static int zone_highsize(struct zone *zone, int batch, int cpu_online,
 			 int high_fraction)
 {
@@ -6263,7 +6263,7 @@ static void zone_set_pageset_high_and_batch(struct zone *zone, int cpu_online)
 	} else {
 		new_high_min = zone_highsize(zone, new_batch, cpu_online, 0);
 		new_high_max = zone_highsize(zone, new_batch, cpu_online,
-					     max(MIN_PERCPU_PAGELIST_HIGH_FRACTION, 128));
+					     MIN_PERCPU_PAGELIST_HIGH_FRACTION);
 	}
 
 	if (zone->pageset_high_min == new_high_min &&

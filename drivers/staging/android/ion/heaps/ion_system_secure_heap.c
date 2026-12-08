@@ -303,20 +303,9 @@ static int ion_system_secure_heap_drain(struct ion_heap *heap,
 	return __ion_system_secure_heap_resize(heap, regions, nr_regions, true);
 }
 
-static int ion_system_secure_heap_shrink(struct ion_heap *heap, gfp_t gfp_mask,
-					 int nr_to_scan)
-{
-	struct ion_system_secure_heap *secure_heap =
-		to_system_secure_heap(heap);
-
-	return secure_heap->sys_heap->ops->shrink(secure_heap->sys_heap,
-						gfp_mask, nr_to_scan);
-}
-
 static struct ion_heap_ops system_secure_heap_ops = {
 	.allocate = ion_system_secure_heap_allocate,
 	.free = ion_system_secure_heap_free,
-	.shrink = ion_system_secure_heap_shrink,
 };
 
 static struct msm_ion_heap_ops msm_system_secure_heap_ops = {
