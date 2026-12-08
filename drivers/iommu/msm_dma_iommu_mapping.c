@@ -161,6 +161,8 @@ static struct scatterlist *clone_sgl(struct scatterlist *sg, int nents)
 	return table.sgl;
 }
 
+static void msm_iommu_meta_destroy(struct kref *kref);
+
 static inline int __msm_dma_map_sg(struct device *dev, struct scatterlist *sg,
 				   int nents, enum dma_data_direction dir,
 				   struct dma_buf *dma_buf,
@@ -169,7 +171,6 @@ static inline int __msm_dma_map_sg(struct device *dev, struct scatterlist *sg,
 	struct msm_iommu_map *iommu_map;
 	struct msm_iommu_meta *iommu_meta = NULL;
 	int ret = 0;
-	bool extra_meta_ref_taken = false;
 	int late_unmap = !(attrs & DMA_ATTR_NO_DELAYED_UNMAP);
 
 	mutex_lock(&msm_iommu_map_mutex);
@@ -180,17 +181,11 @@ static inline int __msm_dma_map_sg(struct device *dev, struct scatterlist *sg,
 
 		if (IS_ERR(iommu_meta)) {
 			mutex_unlock(&msm_iommu_map_mutex);
-			ret = PTR_ERR(iommu_meta);
-			goto out;
-		}
-		if (late_unmap) {
-			kref_get(&iommu_meta->ref);
-			extra_meta_ref_taken = true;
+			return PTR_ERR(iommu_meta);
 		}
 	} else {
 		kref_get(&iommu_meta->ref);
 	}
-
 	mutex_unlock(&msm_iommu_map_mutex);
 
 	mutex_lock(&iommu_meta->lock);
@@ -227,6 +222,7 @@ static inline int __msm_dma_map_sg(struct device *dev, struct scatterlist *sg,
 		if (late_unmap)
 			kref_get(&iommu_map->ref);
 		iommu_map->meta = iommu_meta;
+		kref_get(&iommu_meta->ref);
 		msm_iommu_add(iommu_meta, iommu_map);
 
 	} else {
@@ -286,19 +282,11 @@ static inline int __msm_dma_map_sg(struct device *dev, struct scatterlist *sg,
 			goto out_unlock;
 		}
 	}
-	mutex_unlock(&iommu_meta->lock);
-	return ret;
 
 out_unlock:
 	mutex_unlock(&iommu_meta->lock);
-out:
-	if (!IS_ERR(iommu_meta)) {
-		if (extra_meta_ref_taken)
-			msm_iommu_meta_put(iommu_meta);
-		msm_iommu_meta_put(iommu_meta);
-	}
+	msm_iommu_meta_put(iommu_meta);
 	return ret;
-
 }
 
 /*
@@ -381,6 +369,7 @@ void msm_dma_unmap_sg_attrs(struct device *dev, struct scatterlist *sgl,
 {
 	struct msm_iommu_map *iommu_map;
 	struct msm_iommu_meta *meta;
+	bool map_released;
 
 	mutex_lock(&msm_iommu_map_mutex);
 	meta = msm_iommu_meta_lookup(dma_buf->priv);
@@ -403,9 +392,6 @@ void msm_dma_unmap_sg_attrs(struct device *dev, struct scatterlist *sgl,
 		goto out;
 	}
 
-	/* Drop the lookup reference; release the mapping reference below */
-	msm_iommu_meta_put(meta);
-
 	if (dir != iommu_map->dir)
 		WARN(1, "%s: (%pK) dir:%d differs from original dir:%d\n",
 		     __func__, dma_buf, dir, iommu_map->dir);
@@ -420,9 +406,12 @@ void msm_dma_unmap_sg_attrs(struct device *dev, struct scatterlist *sgl,
 					    iommu_map->nents, dir);
 	}
 
-	kref_put(&iommu_map->ref, msm_iommu_map_release);
+	map_released = kref_put(&iommu_map->ref, msm_iommu_map_release);
 	mutex_unlock(&meta->lock);
 
+	/* Drop per-map ref (if map was released) and transient lookup ref outside meta->lock */
+	if (map_released)
+		msm_iommu_meta_put(meta);
 	msm_iommu_meta_put(meta);
 
 out:
@@ -441,20 +430,28 @@ int msm_dma_unmap_all_for_dev(struct device *dev)
 	root = &iommu_root;
 	meta_node = rb_first(root);
 	while (meta_node) {
+		struct rb_node *next_node = rb_next(meta_node);
 		struct msm_iommu_map *iommu_map;
 		struct msm_iommu_map *iommu_map_next;
+		unsigned int released = 0;
 
 		meta = rb_entry(meta_node, struct msm_iommu_meta, node);
 		mutex_lock(&meta->lock);
 		list_for_each_entry_safe(iommu_map, iommu_map_next,
-						&meta->iommu_maps, lnode)
-			if (iommu_map->dev == dev)
-				if (!kref_put(&iommu_map->ref,
-						msm_iommu_map_release))
+						&meta->iommu_maps, lnode) {
+			if (iommu_map->dev == dev) {
+				if (kref_put(&iommu_map->ref,
+					     msm_iommu_map_release))
+					released++;
+				else
 					ret = -EINVAL;
-
+			}
+		}
 		mutex_unlock(&meta->lock);
-		meta_node = rb_next(meta_node);
+
+		while (released--)
+			kref_put(&meta->ref, msm_iommu_meta_destroy);
+		meta_node = next_node;
 	}
 	mutex_unlock(&msm_iommu_map_mutex);
 
@@ -470,6 +467,7 @@ void msm_dma_buf_freed(void *buffer)
 	struct msm_iommu_map *iommu_map;
 	struct msm_iommu_map *iommu_map_next;
 	struct msm_iommu_meta *meta;
+	unsigned int released = 0;
 
 	mutex_lock(&msm_iommu_map_mutex);
 	meta = msm_iommu_meta_lookup(buffer);
@@ -484,20 +482,23 @@ void msm_dma_buf_freed(void *buffer)
 	mutex_lock(&meta->lock);
 
 	list_for_each_entry_safe(iommu_map, iommu_map_next, &meta->iommu_maps,
-				 lnode)
-		kref_put(&iommu_map->ref, msm_iommu_map_release);
+				 lnode) {
+		if (kref_put(&iommu_map->ref, msm_iommu_map_release))
+			released++;
+	}
 
 	if (!list_empty(&meta->iommu_maps)) {
 		WARN(1, "%s: DMA buffer %pK destroyed with outstanding iommu mappings\n",
 		     __func__, meta->buffer);
 	}
 
-	INIT_LIST_HEAD(&meta->iommu_maps);
 	mutex_unlock(&meta->lock);
 
-	/* Release both the lookup reference and the late-unmap reference */
-	msm_iommu_meta_put(meta);
-	msm_iommu_meta_put(meta);
+	mutex_lock(&msm_iommu_map_mutex);
+	while (released--)
+		kref_put(&meta->ref, msm_iommu_meta_destroy);
+	kref_put(&meta->ref, msm_iommu_meta_destroy);
+	mutex_unlock(&msm_iommu_map_mutex);
 }
 EXPORT_SYMBOL(msm_dma_buf_freed);
 

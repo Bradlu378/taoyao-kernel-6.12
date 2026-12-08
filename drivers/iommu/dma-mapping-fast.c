@@ -166,12 +166,12 @@ static dma_addr_t __fast_smmu_alloc_iova(struct dma_fast_smmu_mapping *mapping,
 	bit = bitmap_find_next_zero_area(mapping->clean_bitmap,
 					  mapping->num_4k_pages,
 					  mapping->next_start, nbits, align);
-	if (unlikely(bit > mapping->num_4k_pages)) {
+	if (unlikely(bit >= mapping->num_4k_pages)) {
 		/* try wrapping */
 		bit = bitmap_find_next_zero_area(
 			mapping->clean_bitmap, mapping->num_4k_pages, 0, nbits,
 			align);
-		if (unlikely(bit > mapping->num_4k_pages)) {
+		if (unlikely(bit >= mapping->num_4k_pages)) {
 			/*
 			 * If we just re-allocated a VA whose TLB hasn't been
 			 * invalidated since it was last used and unmapped, we
@@ -198,7 +198,7 @@ static dma_addr_t __fast_smmu_alloc_iova(struct dma_fast_smmu_mapping *mapping,
 							mapping->num_4k_pages,
 								 0, nbits,
 								 align);
-				if (unlikely(bit > mapping->num_4k_pages))
+				if (unlikely(bit >= mapping->num_4k_pages))
 					return DMA_MAPPING_ERROR;
 
 			} else {
@@ -1021,27 +1021,32 @@ static void fast_smmu_reserve_iommu_regions(struct device *dev,
 {
 	struct iommu_resv_region *region;
 	unsigned long flags;
-	struct dma_fast_smmu_mapping *mapping = dev_get_mapping(dev);
 	LIST_HEAD(resv_regions);
 
 	if (dev_is_pci(dev))
 		fast_smmu_reserve_pci_windows(dev, fast);
 
 	qcom_iommu_get_resv_regions(dev, &resv_regions);
-	spin_lock_irqsave(&mapping->lock, flags);
+	spin_lock_irqsave(&fast->lock, flags);
 	list_for_each_entry(region, &resv_regions, list) {
+		u64 fast_end, reg_end;
 		unsigned long lo, hi;
 
-		lo = max(fast->base, region->start);
-		hi = min(fast->base + fast->size - 1,
-			 region->start + region->length - 1);
+		if (!region->length || !fast->size)
+			continue;
+		fast_end = (u64)fast->base + fast->size - 1;
+		reg_end = (u64)region->start + region->length - 1;
+		if (reg_end < (u64)fast->base || (u64)region->start > fast_end)
+			continue;
 
-		lo = (lo - fast->base) >> FAST_PAGE_SHIFT;
-		hi = (hi - fast->base) >> FAST_PAGE_SHIFT;
+		lo = (max_t(u64, fast->base, region->start) - fast->base) >>
+		     FAST_PAGE_SHIFT;
+		hi = (min_t(u64, fast_end, reg_end) - fast->base) >>
+		     FAST_PAGE_SHIFT;
 		bitmap_set(fast->bitmap, lo, hi - lo + 1);
 		bitmap_set(fast->clean_bitmap, lo, hi - lo + 1);
 	}
-	spin_unlock_irqrestore(&mapping->lock, flags);
+	spin_unlock_irqrestore(&fast->lock, flags);
 	iommu_put_resv_regions(dev, &resv_regions);
 
 	fast_smmu_reserve_msi_iova(dev, fast);
@@ -1135,7 +1140,7 @@ static void __fast_smmu_setup_dma_ops(void *data, struct device *dev)
 		return;
 
 	fast = dev_get_mapping(dev);
-	if (!fast) {
+	if (IS_ERR_OR_NULL(fast)) {
 		dev_err(dev, "Missing fastmap iova cookie\n");
 		return;
 	}

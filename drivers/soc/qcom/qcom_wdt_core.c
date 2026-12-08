@@ -87,7 +87,7 @@ static void compute_irq_count(void)
 	unsigned int count, diff;
 	struct irq_desc *desc;
 	unsigned long time_diff;
-	struct irq_info irq_info_list[NR_TOP_HITTERS];
+	struct irq_info irq_info_list[NR_TOP_HITTERS] = {};
 	unsigned int list_min_cnt = 0, list_min_pos = 0;
 
 	ipi_nr = nr_ipi_get();
@@ -726,10 +726,9 @@ static irqreturn_t qcom_wdt_bark_handler(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
-static irqreturn_t qcom_wdt_ppi_bark(int irq, void *dev_id_percpu)
+static irqreturn_t qcom_wdt_ppi_bark(int irq, void *dev_id)
 {
-	void *dev_id = raw_cpu_ptr((void __percpu *)dev_id_percpu);
-	struct msm_watchdog_data *wdog_dd = *((struct msm_watchdog_data **)dev_id);
+	struct msm_watchdog_data *wdog_dd = *(struct msm_watchdog_data **)dev_id;
 
 	return qcom_wdt_bark_handler(irq, wdog_dd);
 }
@@ -756,8 +755,7 @@ static int qcom_wdt_init(struct msm_watchdog_data *wdog_dd,
 {
 	unsigned long delay_time;
 	uint32_t val;
-	int ret;
-	void *wdog_cpu_dd_v;
+	int cpu, ret;
 
 	if (wdog_dd->irq_ppi) {
 		wdog_dd->wdog_cpu_dd = alloc_percpu(struct msm_watchdog_data *);
@@ -765,8 +763,8 @@ static int qcom_wdt_init(struct msm_watchdog_data *wdog_dd,
 			dev_err(wdog_dd->dev, "failed to allocate cpu data\n");
 			return -ENOMEM;
 		}
-		wdog_cpu_dd_v = raw_cpu_ptr((void __percpu *)wdog_dd->wdog_cpu_dd);
-		*((struct msm_watchdog_data **)wdog_cpu_dd_v) = wdog_dd;
+		for_each_possible_cpu(cpu)
+			*per_cpu_ptr(wdog_dd->wdog_cpu_dd, cpu) = wdog_dd;
 		ret = request_percpu_irq(wdog_dd->bark_irq, qcom_wdt_ppi_bark,
 					"apps_wdog_bark",
 					(void __percpu *)wdog_dd->wdog_cpu_dd);

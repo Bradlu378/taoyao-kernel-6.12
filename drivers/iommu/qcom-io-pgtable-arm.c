@@ -472,7 +472,8 @@ static void __arm_lpae_set_pte(arm_lpae_iopte *ptep, arm_lpae_iopte pte,
 static size_t __arm_lpae_unmap(struct arm_lpae_io_pgtable *data,
 			       struct iommu_iotlb_gather *gather,
 			       unsigned long iova, size_t size, size_t pgcount,
-			       int lvl, arm_lpae_iopte *ptep, unsigned long *flags);
+			       int lvl, arm_lpae_iopte *ptep, bool can_sleep,
+			       unsigned long *flags);
 
 static void __arm_lpae_init_pte(struct arm_lpae_io_pgtable *data,
 				phys_addr_t paddr, arm_lpae_iopte prot,
@@ -524,22 +525,9 @@ static arm_lpae_iopte arm_lpae_install_table(arm_lpae_iopte *table,
 					     arm_lpae_iopte *ptep,
 					     arm_lpae_iopte curr,
 					     struct io_pgtable_cfg *cfg,
-					     int refcount,
-					     struct arm_lpae_io_pgtable *data,
-					     unsigned long *flags)
+					     int refcount)
 {
 	arm_lpae_iopte old, new;
-
-	/*
-	 * Drop the lock for TLB SYNC operation in order to
-	 * enable clock & regulator through rpm hooks and
-	 * acquire after it.
-	 */
-
-	spin_unlock_irqrestore(&data->lock, *flags);
-	/* Due to tlb maintenance in unmap being deferred */
-	qcom_io_pgtable_tlb_sync(data->iommu_tlb_ops, data->iop.cookie);
-	spin_lock_irqsave(&data->lock, *flags);
 
 	new = __pa(table) | ARM_LPAE_PTE_TYPE_TABLE;
 	if (cfg->quirks & IO_PGTABLE_QUIRK_ARM_NS)
@@ -581,7 +569,8 @@ static int __arm_lpae_map(struct arm_lpae_io_pgtable *data, unsigned long iova,
 			  phys_addr_t paddr, size_t size, size_t pgcount,
 			  arm_lpae_iopte prot, int lvl, arm_lpae_iopte *ptep,
 			  arm_lpae_iopte *prev_ptep, struct map_state *ms,
-			  gfp_t gfp, unsigned long *flags, size_t *mapped)
+			  gfp_t gfp, bool can_sleep, unsigned long *flags,
+			  size_t *mapped)
 {
 	arm_lpae_iopte *cptep, pte;
 	size_t block_size = ARM_LPAE_BLOCK_SIZE(lvl, data);
@@ -643,7 +632,7 @@ static int __arm_lpae_map(struct arm_lpae_io_pgtable *data, unsigned long iova,
 		ret = arm_lpae_init_pte(data, iova, paddr, prot, lvl, pgcount, ptep, prev_ptep,
 					ms == NULL);
 		if (!ret && mapped)
-			*mapped += size;
+			*mapped += size * pgcount;
 
 		return ret;
 	}
@@ -655,21 +644,37 @@ static int __arm_lpae_map(struct arm_lpae_io_pgtable *data, unsigned long iova,
 	/* Grab a pointer to the next level */
 	pte = READ_ONCE(*ptep);
 	if (!pte) {
-		/*
-		 * Drop the lock in order to support GFP_KERNEL.
-		 *
-		 * Only last level pagetables will be freed if iotlb_tblcnt reaches 0.
-		 * Since we are installing a new pagetable, the current pagetable cannot
-		 * be the last level. So we can assume ptep is still a valid memory location
-		 * after reaquiring the lock.
-		 */
-		spin_unlock_irqrestore(&data->lock, *flags);
-		cptep = __arm_lpae_alloc_pages(data, tblsz, gfp, cfg, cookie);
-		spin_lock_irqsave(&data->lock, *flags);
+		gfp_t alloc_gfp = can_sleep ? gfp :
+			((gfp & ~(__GFP_DIRECT_RECLAIM | __GFP_KSWAPD_RECLAIM)) |
+			 __GFP_HIGH | __GFP_NOWARN);
+
+		if (can_sleep) {
+			if (ms && ms->pgtable) {
+				if (!cfg->coherent_walk)
+					dma_sync_single_for_device(cfg->iommu_dev,
+						__arm_lpae_dma_addr(ms->pte_start),
+						ms->num_pte * sizeof(*ptep),
+						DMA_TO_DEVICE);
+				memset(ms, 0, sizeof(*ms));
+			}
+			spin_unlock_irqrestore(&data->lock, *flags);
+			cptep = __arm_lpae_alloc_pages(data, tblsz, alloc_gfp,
+						       cfg, cookie);
+			if (cptep)
+				qcom_io_pgtable_tlb_sync(data->iommu_tlb_ops,
+							 data->iop.cookie);
+			spin_lock_irqsave(&data->lock, *flags);
+		} else {
+			cptep = __arm_lpae_alloc_pages(data, tblsz, alloc_gfp,
+						       cfg, cookie);
+			if (cptep)
+				qcom_io_pgtable_tlb_sync(data->iommu_tlb_ops,
+							 data->iop.cookie);
+		}
 		if (!cptep)
 			return -ENOMEM;
 
-		pte = arm_lpae_install_table(cptep, ptep, 0, cfg, 0, data, flags);
+		pte = arm_lpae_install_table(cptep, ptep, 0, cfg, 0);
 		if (pte)
 			__arm_lpae_free_pages(data, cptep, tblsz, cfg, cookie, false);
 		else
@@ -703,14 +708,14 @@ static int __arm_lpae_map(struct arm_lpae_io_pgtable *data, unsigned long iova,
 		 */
 
 		ret = __arm_lpae_map(data, iova, paddr, ct_size, arm_lpae_num_cont * pgcount,
-				 prot, lvl+1, cptep, ptep, ms, gfp, flags, mapped);
+				 prot, lvl+1, cptep, ptep, ms, gfp, can_sleep, flags, mapped);
 
 		return ret;
 	}
 
 	/* Rinse, repeat */
 	return __arm_lpae_map(data, iova, paddr, size, pgcount, prot, lvl + 1,
-			      cptep, ptep, ms, gfp, flags, mapped);
+			      cptep, ptep, ms, gfp, can_sleep, flags, mapped);
 }
 
 static arm_lpae_iopte arm_lpae_prot_to_pte(struct arm_lpae_io_pgtable *data,
@@ -792,6 +797,7 @@ int qcom_arm_lpae_map_pages(struct io_pgtable_ops *ops, unsigned long iova,
 	int ret, lvl = data->start_level;
 	arm_lpae_iopte prot;
 	long iaext = (s64)iova >> cfg->ias;
+	bool can_sleep = gfpflags_allow_blocking(gfp) && preemptible();
 	unsigned long flags;
 
 	if (WARN_ON(!pgsize || (pgsize & cfg->pgsize_bitmap) != pgsize || !pgcount))
@@ -810,7 +816,7 @@ int qcom_arm_lpae_map_pages(struct io_pgtable_ops *ops, unsigned long iova,
 
 	spin_lock_irqsave(&data->lock, flags);
 	ret = __arm_lpae_map(data, iova, paddr, pgsize, pgcount, prot, lvl,
-			     ptep, NULL, NULL, gfp, &flags, mapped);
+			     ptep, NULL, NULL, gfp, can_sleep, &flags, mapped);
 	spin_unlock_irqrestore(&data->lock, flags);
 	/*
 	 * Synchronise all PTE updates for the new mapping before there's
@@ -857,8 +863,8 @@ static size_t arm_lpae_pgsize(unsigned long pgsize_bitmap, unsigned long addr_me
 static int arm_lpae_map_by_pgsize(struct io_pgtable_ops *ops,
 				  unsigned long iova, phys_addr_t paddr,
 				  size_t size, int iommu_prot, gfp_t gfp,
-				  size_t *mapped, struct map_state *ms,
-				  unsigned long *flags)
+				  bool can_sleep, size_t *mapped,
+				  struct map_state *ms, unsigned long *flags)
 {
 	struct arm_lpae_io_pgtable *data = io_pgtable_ops_to_data(ops);
 	struct io_pgtable_cfg *cfg = &data->iop.cfg;
@@ -891,11 +897,14 @@ static int arm_lpae_map_by_pgsize(struct io_pgtable_ops *ops,
 		pgsize = arm_lpae_pgsize(cfg->pgsize_bitmap, iova | paddr, size);
 
 		if (ms->pgtable && (iova < ms->iova_end)) {
+			arm_lpae_iopte pte_prot = prot;
 			int num_entries;
 
 			num_entries = arm_check_and_set_num_cont(data, pgsize, MAP_STATE_LVL);
+			if (num_entries > 1)
+				pte_prot |= ARM_LPAE_PTE_CONT;
 			ms_ptep = ms->pgtable + ARM_LPAE_LVL_IDX(iova, MAP_STATE_LVL, data);
-			ret = arm_lpae_init_pte(data, iova, paddr, prot, MAP_STATE_LVL,
+			ret = arm_lpae_init_pte(data, iova, paddr, pte_prot, MAP_STATE_LVL,
 					  num_entries, ms_ptep, ms->prev_pgtable, false);
 			if (ret)
 				return ret;
@@ -903,7 +912,7 @@ static int arm_lpae_map_by_pgsize(struct io_pgtable_ops *ops,
 		} else {
 			ret = __arm_lpae_map(data, iova, paddr, pgsize, 1,
 					     prot, lvl, ptep, NULL, ms, gfp,
-					     flags, NULL);
+					     can_sleep, flags, NULL);
 			if (ret)
 				return ret;
 		}
@@ -922,23 +931,27 @@ int qcom_arm_lpae_map_sg(struct io_pgtable_ops *ops, unsigned long iova,
 			   gfp_t gfp, size_t *mapped)
 {
 	size_t len = 0;
-	unsigned int i = 0;
+	unsigned int i;
 	int ret;
-	phys_addr_t start;
+	phys_addr_t start = 0;
 	struct map_state ms = {};
 	struct arm_lpae_io_pgtable *data = io_pgtable_ops_to_data(ops);
 	struct io_pgtable_cfg *cfg = &data->iop.cfg;
+	bool can_sleep = gfpflags_allow_blocking(gfp) && preemptible();
 	unsigned long flags;
 
 	*mapped = 0;
+	if (!nents)
+		return 0;
 
 	spin_lock_irqsave(&data->lock, flags);
-	while (i <= nents) {
+	for (i = 0; i < nents; i++, sg = sg_next(sg)) {
 		phys_addr_t s_phys = sg_phys(sg);
 
 		if (len && s_phys != start + len) {
 			ret = arm_lpae_map_by_pgsize(ops, iova + *mapped, start,
-						     len, prot, gfp, mapped, &ms, &flags);
+						     len, prot, gfp, can_sleep,
+						     mapped, &ms, &flags);
 
 			if (ret) {
 				spin_unlock_irqrestore(&data->lock, flags);
@@ -954,9 +967,15 @@ int qcom_arm_lpae_map_sg(struct io_pgtable_ops *ops, unsigned long iova,
 			len = sg->length;
 			start = s_phys;
 		}
-
-		if (++i < nents)
-			sg = sg_next(sg);
+	}
+	if (len) {
+		ret = arm_lpae_map_by_pgsize(ops, iova + *mapped, start,
+					     len, prot, gfp, can_sleep,
+					     mapped, &ms, &flags);
+		if (ret) {
+			spin_unlock_irqrestore(&data->lock, flags);
+			return ret;
+		}
 	}
 	spin_unlock_irqrestore(&data->lock, flags);
 
@@ -1063,7 +1082,7 @@ static size_t arm_lpae_split_blk_unmap(struct arm_lpae_io_pgtable *data,
 				       unsigned long iova, size_t size,
 				       arm_lpae_iopte blk_pte, int lvl,
 				       arm_lpae_iopte *ptep, size_t pgcount,
-				       unsigned long *flags)
+				       bool can_sleep, unsigned long *flags)
 {
 	struct io_pgtable_cfg *cfg = &data->iop.cfg;
 	arm_lpae_iopte pte, *tablep;
@@ -1100,7 +1119,15 @@ static size_t arm_lpae_split_blk_unmap(struct arm_lpae_io_pgtable *data,
 		child_cnt++;
 	}
 
-	pte = arm_lpae_install_table(tablep, ptep, blk_pte, cfg, child_cnt, data, flags);
+	if (can_sleep) {
+		spin_unlock_irqrestore(&data->lock, *flags);
+		qcom_io_pgtable_tlb_sync(data->iommu_tlb_ops, data->iop.cookie);
+		spin_lock_irqsave(&data->lock, *flags);
+	} else {
+		qcom_io_pgtable_tlb_sync(data->iommu_tlb_ops, data->iop.cookie);
+	}
+
+	pte = arm_lpae_install_table(tablep, ptep, blk_pte, cfg, child_cnt);
 	if (pte != blk_pte) {
 		__arm_lpae_free_pages(data, tablep, tablesz, cfg, cookie, false);
 		/*
@@ -1126,13 +1153,15 @@ static size_t arm_lpae_split_blk_unmap(struct arm_lpae_io_pgtable *data,
 		return num_entries * size;
 	}
 
-	return __arm_lpae_unmap(data, gather, iova, size, pgcount, lvl, tablep, flags);
+	return __arm_lpae_unmap(data, gather, iova, size, pgcount, lvl, tablep,
+				can_sleep, flags);
 }
 
 static size_t __arm_lpae_unmap(struct arm_lpae_io_pgtable *data,
 			       struct iommu_iotlb_gather *gather,
 			       unsigned long iova, size_t size, size_t pgcount,
-			       int lvl, arm_lpae_iopte *ptep, unsigned long *flags)
+			       int lvl, arm_lpae_iopte *ptep, bool can_sleep,
+			       unsigned long *flags)
 {
 	arm_lpae_iopte pte;
 	struct io_pgtable *iop = &data->iop;
@@ -1232,12 +1261,14 @@ static size_t __arm_lpae_unmap(struct arm_lpae_io_pgtable *data,
 			arm_lpae_cont_unmap(data, iova, lvl, ptep, arm_find_num_cont(data, lvl));
 
 		return arm_lpae_split_blk_unmap(data, gather, iova, (size / num_cont), pte,
-						lvl + 1, ptep, num_cont * pgcount, flags);
+						lvl + 1, ptep, num_cont * pgcount,
+						can_sleep, flags);
 	}
 
 	/* Keep on walkin' */
 	ptep = iopte_deref(pte, data);
-	return __arm_lpae_unmap(data, gather, iova, size, pgcount, lvl + 1, ptep, flags);
+	return __arm_lpae_unmap(data, gather, iova, size, pgcount, lvl + 1, ptep,
+				can_sleep, flags);
 }
 
 size_t qcom_arm_lpae_unmap_pages(struct io_pgtable_ops *ops, unsigned long iova,
@@ -1248,6 +1279,7 @@ size_t qcom_arm_lpae_unmap_pages(struct io_pgtable_ops *ops, unsigned long iova,
 	struct io_pgtable_cfg *cfg = &data->iop.cfg;
 	arm_lpae_iopte *ptep = data->pgd;
 	long iaext = (s64)iova >> cfg->ias;
+	bool can_sleep = preemptible();
 	size_t unmapped;
 	unsigned long flags;
 
@@ -1261,7 +1293,7 @@ size_t qcom_arm_lpae_unmap_pages(struct io_pgtable_ops *ops, unsigned long iova,
 
 	spin_lock_irqsave(&data->lock, flags);
 	unmapped = __arm_lpae_unmap(data, gather, iova, pgsize, pgcount,
-				    data->start_level, ptep, &flags);
+				    data->start_level, ptep, can_sleep, &flags);
 	qcom_io_pgtable_tlb_add_inv(data->iommu_tlb_ops, data->iop.cookie);
 	spin_unlock_irqrestore(&data->lock, flags);
 

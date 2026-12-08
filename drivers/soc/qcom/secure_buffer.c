@@ -301,7 +301,9 @@ static inline int rollback_batched_assign(struct sg_table *table, unsigned int n
 
 	int ret;
 
-	new_source_nelems = sizeof(*destvms) / destvms_size_bytes;
+	new_source_nelems = destvms_size_bytes / sizeof(*destvms);
+	if (!new_source_nelems)
+		return -EINVAL;
 	new_source_vm_list = kmalloc_array(new_source_nelems,
 					   sizeof(*new_source_vm_list),
 					   GFP_KERNEL);
@@ -374,25 +376,24 @@ static int batched_hyp_assign(struct sg_table *table, unsigned int nents,
 						  DMA_TO_DEVICE);
 		if (dma_mapping_error(qcom_secure_buffer_dev,
 				      entries_dma_addr)) {
-			ret = -EADDRNOTAVAIL;
-			break;
+			ret = -ENOMEM;
+		} else {
+			check_debug_tracking(mem_regions_buf, mem_regions_buf_size,
+					     destvms, destvms_size_bytes);
+
+			trace_hyp_assign_batch_start(mem_regions_buf,
+						     batches_processed);
+			batch_assign_start_ts = ktime_get();
+			ret = qcom_scm_assign_mem_regions(mem_regions_buf,
+							  mem_regions_buf_size,
+							  source_vmids, source_size_bytes,
+							  destvms, destvms_size_bytes);
+
+			trace_hyp_assign_batch_end(ret, ktime_us_delta(ktime_get(),
+						   batch_assign_start_ts));
+			dma_unmap_single(qcom_secure_buffer_dev, entries_dma_addr,
+					 mem_regions_buf_size, DMA_TO_DEVICE);
 		}
-
-		check_debug_tracking(mem_regions_buf, mem_regions_buf_size,
-				     destvms, destvms_size_bytes);
-
-		trace_hyp_assign_batch_start(mem_regions_buf,
-					     batches_processed);
-		batch_assign_start_ts = ktime_get();
-		ret = qcom_scm_assign_mem_regions(mem_regions_buf,
-						  mem_regions_buf_size,
-						  source_vmids, source_size_bytes,
-						  destvms, destvms_size_bytes);
-
-		trace_hyp_assign_batch_end(ret, ktime_us_delta(ktime_get(),
-					   batch_assign_start_ts));
-		dma_unmap_single(qcom_secure_buffer_dev, entries_dma_addr,
-				 mem_regions_buf_size, DMA_TO_DEVICE);
 
 		if (ret) {
 			int reclaim_ret;
@@ -423,8 +424,8 @@ static int batched_hyp_assign(struct sg_table *table, unsigned int nents,
 				break;
 			}
 
-			/* Attempt to reclaim the i - 1 entries we already assigned */
-			reclaim_ret = rollback_batched_assign(table, batch_start - 1, destvms,
+			/* Attempt to reclaim the batch_start entries we already assigned */
+			reclaim_ret = rollback_batched_assign(table, batch_start, destvms,
 							      destvms_size_bytes);
 
 			if (reclaim_ret) {
@@ -449,7 +450,7 @@ static int batched_hyp_assign(struct sg_table *table, unsigned int nents,
 		batch_start += batches_processed;
 	}
 	total_delta = ktime_us_delta(ktime_get(), first_assign_ts);
-	trace_hyp_assign_end(total_delta, div64_u64(total_delta, i));
+	trace_hyp_assign_end(total_delta, i ? div64_u64(total_delta, i) : 0);
 	kfree(mem_regions_buf);
 	return ret;
 }
