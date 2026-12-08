@@ -6166,10 +6166,6 @@ static int battery_chg_probe(struct platform_device *pdev)
 	struct psy_state *pst;
 	int rc, i;
 
-#ifdef CONFIG_MACH_XIAOMI
-	msleep(50);
-#endif
-
 	bcdev = devm_kzalloc(&pdev->dev, sizeof(*bcdev), GFP_KERNEL);
 	if (!bcdev)
 		return -ENOMEM;

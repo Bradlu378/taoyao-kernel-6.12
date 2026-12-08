@@ -831,6 +831,7 @@ static void dwc3_ep0_inspect_setup(struct dwc3 *dwc,
 	u32 len;
 #ifdef CONFIG_USB_DWC3_MI_GS_CMD_CHECK
 	u8 b_request;
+	u8 b_req_type;
 #endif
 
 	if (!dwc->gadget_driver || !dwc->softconnect || !dwc->connected)
@@ -855,6 +856,7 @@ static void dwc3_ep0_inspect_setup(struct dwc3 *dwc,
 	 * ep0_trb[0], which a data stage queued from ->setup() overwrites.
 	 */
 	b_request = ctrl->bRequest;
+	b_req_type = ctrl->bRequestType;
 #endif
 
 	if ((ctrl->bRequestType & USB_TYPE_MASK) == USB_TYPE_STANDARD)
@@ -864,7 +866,9 @@ static void dwc3_ep0_inspect_setup(struct dwc3 *dwc,
 
 #ifdef CONFIG_USB_DWC3_MI_GS_CMD_CHECK
 	/* Xiaomi: the status stage of this request must end in time, see dwc3_gs_cmd_work() */
-	if (b_request == DWC3_GS_CMD_REQUEST && !dwc->gs_cmd_off) {
+	if (ret >= 0 &&
+	    (b_req_type & USB_TYPE_MASK) == USB_TYPE_CLASS &&
+	    b_request == DWC3_GS_CMD_REQUEST && !dwc->gs_cmd_off) {
 		WRITE_ONCE(dwc->gs_cmd_pending, true);
 		mod_delayed_work(system_wq, &dwc->gs_cmd_work,
 				 msecs_to_jiffies(DWC3_GS_CMD_TIMEOUT_MS));

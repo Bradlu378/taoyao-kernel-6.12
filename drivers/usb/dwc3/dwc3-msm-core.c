@@ -8027,7 +8027,8 @@ static int dwc3_otg_start_host(struct dwc3_msm *mdwc, int on)
 		if (dwc->dr_mode == USB_DR_MODE_OTG)
 			flush_work(&dwc->drd_work);
 
-		dwc3_msm_switch_utmi(mdwc, false);
+		if (dwc->maximum_speed >= USB_SPEED_SUPER)
+			dwc3_msm_switch_utmi(mdwc, false);
 		dwc3_msm_clear_usbphy_flags(mdwc->hs_phy, PHY_HOST_MODE);
 		usb_unregister_notify(&mdwc->host_nb);
 

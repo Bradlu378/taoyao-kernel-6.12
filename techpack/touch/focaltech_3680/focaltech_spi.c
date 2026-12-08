@@ -59,6 +59,14 @@
 /*****************************************************************************
  * Static variables
  *****************************************************************************/
+static ktime_t fts_last_spi_xfer;
+
+static const u16 fts_crckermit_tab[16] = {
+	0x0000, 0x1081, 0x2102, 0x3183,
+	0x4204, 0x5285, 0x6306, 0x7387,
+	0x8408, 0x9489, 0xa50a, 0xb58b,
+	0xc60c, 0xd68d, 0xe70e, 0xf78f,
+};
 
 /*****************************************************************************
  * Global variable or extern global variabls/functions
@@ -82,6 +90,7 @@ static int fts_spi_transfer(u8 *tx_buf, u8 *rx_buf, u32 len)
 		.rx_buf = rx_buf,
 		.len = len,
 	};
+	s64 delta_us;
 
 	spi_message_init(&msg);
 	spi_message_add_tail(&xfer, &msg);
@@ -92,7 +101,17 @@ static int fts_spi_transfer(u8 *tx_buf, u8 *rx_buf, u32 len)
 		return -EACCES;
 	}
 #endif
+	if (fts_last_spi_xfer) {
+		delta_us = ktime_us_delta(ktime_get(), fts_last_spi_xfer);
+		if (delta_us >= 0 && delta_us < CS_HIGH_DELAY) {
+			unsigned long wait_us = CS_HIGH_DELAY - delta_us;
+
+			usleep_range(wait_us, wait_us + 20);
+		}
+	}
+
 	ret = spi_sync(spi, &msg);
+	fts_last_spi_xfer = ktime_get();
 	if (ret) {
 		FTS_ERROR("spi_sync fail,ret:%d", ret);
 		return ret;
@@ -131,18 +150,14 @@ static void fts_spi_buf_show(u8 *data, int datalen)
 
 static void crckermit(u8 *data, u32 len, u16 *crc_out)
 {
-	u32 i = 0;
-	u32 j = 0;
+	u32 i;
 	u16 crc = 0xFFFF;
 
 	for (i = 0; i < len; i++) {
-		crc ^= data[i];
-		for (j = 0; j < 8; j++) {
-			if (crc & 0x01)
-				crc = (crc >> 1) ^ 0x8408;
-			else
-				crc = (crc >> 1);
-		}
+		u8 b = data[i];
+
+		crc = (crc >> 4) ^ fts_crckermit_tab[(crc ^ b) & 0x0f];
+		crc = (crc >> 4) ^ fts_crckermit_tab[(crc ^ (b >> 4)) & 0x0f];
 	}
 
 	*crc_out = crc;
@@ -218,7 +233,6 @@ int fts_write(u8 *writebuf, u32 writelen)
 		FTS_DEBUG("data write(addr:%x),status:%x,retry:%d,ret:%d",
 			  writebuf[0], rxbuf[3], i, ret);
 		ret = -EIO;
-		usleep_range(CS_HIGH_DELAY, CS_HIGH_DELAY + 20);
 	}
 	if (ret < 0) {
 		FTS_ERROR("data write(addr:%x) fail,status:%x,ret:%d",
@@ -234,7 +248,6 @@ err_write:
 		rxbuf = NULL;
 	}
 
-	usleep_range(CS_HIGH_DELAY, CS_HIGH_DELAY + 20);
 	mutex_unlock(&ts_data->bus_lock);
 	return ret;
 }
@@ -307,7 +320,6 @@ int fts_read(u8 *cmd, u32 cmdlen, u8 *data, u32 datalen)
 					FTS_DEBUG(
 						"data read(addr:%x) crc abnormal,retry:%d",
 						cmd[0], i);
-					usleep_range(CS_HIGH_DELAY, CS_HIGH_DELAY + 20);
 					continue;
 				}
 			}
@@ -316,7 +328,6 @@ int fts_read(u8 *cmd, u32 cmdlen, u8 *data, u32 datalen)
 		FTS_DEBUG("data read(addr:%x) status:%x,retry:%d,ret:%d",
 			  cmd[0], rxbuf[3], i, ret);
 		ret = -EIO;
-		usleep_range(CS_HIGH_DELAY, CS_HIGH_DELAY + 20);
 	}
 
 	if (ret < 0) {
@@ -334,7 +345,6 @@ err_read:
 		rxbuf = NULL;
 	}
 
-	usleep_range(CS_HIGH_DELAY, CS_HIGH_DELAY + 20);
 	mutex_unlock(&ts_data->bus_lock);
 	return ret;
 }
@@ -403,7 +413,6 @@ err_spi_dir:
 		rxbuf = NULL;
 	}
 
-	usleep_range(CS_HIGH_DELAY, CS_HIGH_DELAY + 20);
 	mutex_unlock(&ts_data->bus_lock);
 	return ret;
 }

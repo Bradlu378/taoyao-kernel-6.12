@@ -475,7 +475,7 @@ static ssize_t cnss_utils_mac_write(struct file *fp,
 	mac_address = strsep(&input, delim);
 	if (!mac_address)
 		return -EINVAL;
-	if (strcmp("0x", mac_address)) {
+	if (strncmp("0x", mac_address, MAC_PREFIX_LEN)) {
 		pr_err("Invalid MAC prefix\n");
 		return -EINVAL;
 	}
@@ -501,6 +501,7 @@ static ssize_t cnss_utils_mac_write(struct file *fp,
 		return -EINVAL;
 	}
 
+	len /= 2;
 	while (len--) {
 		temp[0] = *mac_address++;
 		temp[1] = *mac_address++;
@@ -589,12 +590,11 @@ static bool cnss_utils_is_valid_dt_node_found(void)
 	struct device_node *dn = NULL;
 
 	for_each_node_with_property(dn, "qcom,wlan") {
-		if (of_device_is_available(dn))
-			break;
+		if (of_device_is_available(dn)) {
+			of_node_put(dn);
+			return true;
+		}
 	}
-
-	if (dn)
-		return true;
 
 	return false;
 }
@@ -651,6 +651,8 @@ static int __init cnss_utils_init(void)
 static void __exit cnss_utils_exit(void)
 {
 	cnss_utils_smem_mailbox_deinit();
+	if (cnss_utils_priv)
+		debugfs_remove_recursive(cnss_utils_priv->root_dentry);
 	kfree(cnss_utils_priv);
 	cnss_utils_priv = NULL;
 }

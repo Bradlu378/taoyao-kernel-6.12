@@ -217,20 +217,42 @@ static const char aw8622x_rtp_name[][AW8622X_RTP_NAME_MAX] = {
 #define AW8622X_RTP_FILE_NUM	ARRAY_SIZE(aw8622x_rtp_name)
 
 static struct pm_qos_request aw8622x_pm_qos_req_vb;
+static DEFINE_MUTEX(aw8622x_pm_qos_lock);
+static DEFINE_MUTEX(aw8622x_i2c_tx_lock);
 
 static const int wf_repeat[8] = { 1, 2, 4, 8, 16, 32, 64, 128 };
 
 static void aw8622x_pm_qos_add(void)
 {
+	mutex_lock(&aw8622x_pm_qos_lock);
 	if (!cpu_latency_qos_request_active(&aw8622x_pm_qos_req_vb))
 		cpu_latency_qos_add_request(&aw8622x_pm_qos_req_vb,
 					    AW8622X_PM_QOS_VALUE_VB);
+	mutex_unlock(&aw8622x_pm_qos_lock);
 }
 
 static void aw8622x_pm_qos_remove(void)
 {
+	mutex_lock(&aw8622x_pm_qos_lock);
 	if (cpu_latency_qos_request_active(&aw8622x_pm_qos_req_vb))
 		cpu_latency_qos_remove_request(&aw8622x_pm_qos_req_vb);
+	mutex_unlock(&aw8622x_pm_qos_lock);
+}
+
+static struct aw8622x_container *
+aw8622x_rtp_container_alloc_locked(struct aw8622x *aw8622x, size_t payload_size)
+{
+	size_t needed = payload_size + sizeof(int);
+	size_t alloc_sz;
+
+	if (aw8622x->rtp_container && aw8622x->rtp_container_cap >= needed)
+		return aw8622x->rtp_container;
+
+	kvfree(aw8622x->rtp_container);
+	alloc_sz = round_up(needed, PAGE_SIZE);
+	aw8622x->rtp_container = kvmalloc(alloc_sz, GFP_KERNEL);
+	aw8622x->rtp_container_cap = aw8622x->rtp_container ? alloc_sz : 0;
+	return aw8622x->rtp_container;
 }
  /******************************************************
  *
@@ -288,6 +310,19 @@ static int aw8622x_i2c_writes(struct aw8622x *aw8622x,
 {
 	int ret = -1;
 	unsigned char *data = NULL;
+
+	if (likely(len + 1 <= sizeof(aw8622x->i2c_tx_buf))) {
+		mutex_lock(&aw8622x_i2c_tx_lock);
+		aw8622x->i2c_tx_buf[0] = reg_addr;
+		memcpy(&aw8622x->i2c_tx_buf[1], buf, len);
+		ret = i2c_master_send(aw8622x->i2c, aw8622x->i2c_tx_buf,
+				      len + 1);
+		mutex_unlock(&aw8622x_i2c_tx_lock);
+		if (ret < 0)
+			aw_dev_err(aw8622x->dev,
+				   "%s: i2c master send error\n", __func__);
+		return ret;
+	}
 
 	data = kmalloc(len + 1, GFP_KERNEL);
 	if (data == NULL) {
@@ -1280,6 +1315,10 @@ static void aw8622x_rtp_work_routine(struct work_struct *work)
 	aw8622x_haptic_stop(aw8622x);
 
 	if (aw8622x->state) {
+		if (aw8622x->effect_id < 20) {
+			mutex_unlock(&aw8622x->lock);
+			return;
+		}
 		if (xchg(&aw8622x->wk_lock_flag, 1) == 0)
 			pm_stay_awake(aw8622x->dev);
 		aw8622x_haptic_effect_strength(aw8622x);
@@ -1301,10 +1340,11 @@ static void aw8622x_rtp_work_routine(struct work_struct *work)
 			mutex_unlock(&aw8622x->lock);
 			return;
 		}
+		mutex_lock(&aw8622x->rtp_lock);
 		aw8622x->rtp_init = 0;
-		vfree(aw8622x->rtp_container);
-		aw8622x->rtp_container = vmalloc(rtp_file->size + sizeof(int));
-		if (!aw8622x->rtp_container) {
+		if (!aw8622x_rtp_container_alloc_locked(aw8622x,
+							rtp_file->size)) {
+			mutex_unlock(&aw8622x->rtp_lock);
 			release_firmware(rtp_file);
 			aw_dev_err(aw8622x->dev, "%s: error allocating memory\n",
 				   __func__);
@@ -1318,8 +1358,9 @@ static void aw8622x_rtp_work_routine(struct work_struct *work)
 			    __func__, aw8622x_rtp_name[aw8622x->rtp_file_num],
 			    aw8622x->rtp_container->len);
 		memcpy(aw8622x->rtp_container->data, rtp_file->data, rtp_file->size);
-		release_firmware(rtp_file);
 		aw8622x->rtp_init = 1;
+		mutex_unlock(&aw8622x->rtp_lock);
+		release_firmware(rtp_file);
 		aw8622x_haptic_upload_lra(aw8622x, AW8622X_OSC_CALI);
 		aw8622x_haptic_set_pwm(aw8622x, AW8622X_PWM_24K);//Daniel 20210601
 		/* gain */
@@ -1358,8 +1399,10 @@ static void aw8622x_rtp_work_routine(struct work_struct *work)
 	} else {
 		if (xchg(&aw8622x->wk_lock_flag, 0) == 1)
 			pm_relax(aw8622x->dev);
+		mutex_lock(&aw8622x->rtp_lock);
 		aw8622x->rtp_cnt = 0;
 		aw8622x->rtp_init = 0;
+		mutex_unlock(&aw8622x->rtp_lock);
 		mutex_unlock(&aw8622x->lock);
 	}
 
@@ -1385,11 +1428,9 @@ static int aw8622x_rtp_osc_calibration(struct aw8622x *aw8622x)
 	}
 	/*awinic add stop,for irq interrupt during calibrate */
 	aw8622x_haptic_stop(aw8622x);
-	aw8622x->rtp_init = 0;
 	mutex_lock(&aw8622x->rtp_lock);
-	vfree(aw8622x->rtp_container);
-	aw8622x->rtp_container = vmalloc(rtp_file->size + sizeof(int));
-	if (!aw8622x->rtp_container) {
+	aw8622x->rtp_init = 0;
+	if (!aw8622x_rtp_container_alloc_locked(aw8622x, rtp_file->size)) {
 		release_firmware(rtp_file);
 		mutex_unlock(&aw8622x->rtp_lock);
 		aw_dev_err(aw8622x->dev, "%s: error allocating memory\n",
@@ -4300,8 +4341,9 @@ void aw8622x_haptic_remove(struct aw8622x *aw8622x)
 	aw8622x_pm_qos_remove();
 	if (xchg(&aw8622x->wk_lock_flag, 0) == 1)
 		pm_relax(aw8622x->dev);
-	vfree(aw8622x->rtp_container);
+	kvfree(aw8622x->rtp_container);
 	aw8622x->rtp_container = NULL;
+	aw8622x->rtp_container_cap = 0;
 
 	mutex_destroy(&aw8622x->lock);
 	mutex_destroy(&aw8622x->rtp_lock);

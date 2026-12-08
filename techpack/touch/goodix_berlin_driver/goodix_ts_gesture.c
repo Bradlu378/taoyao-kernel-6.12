@@ -49,8 +49,8 @@ struct gesture_module {
 	atomic_t registered;
 	struct goodix_ts_core *ts_core;
 	struct goodix_ext_module module;
-	/* a gesture event carried the FOD flag (bit 3) */
-	bool fp_event;
+	/* MT slot reported for the active screen-off FOD press */
+	unsigned int fod_slot;
 	/*
 	 * Stock gesture/type and gesture/data nodes: the tap codes that may
 	 * report a key (all of them after each registration) and the last
@@ -413,21 +413,20 @@ static int gsx_gesture_ist(struct goodix_ts_core *cd,
 		goto re_send_ges_cmd;
 	}
 
-	if (gs_event.fp_flag)
-		gsx->fp_event = true;
-
 	/*
 	 * gesture_data[] is the event from byte 8: x, y (le16), overlap
 	 * area, ..., [9] the finger id.
 	 */
 	fod_id = gs_event.gesture_data[9];
-	if (fod_id >= GOODIX_MAX_TOUCH)
-		fod_id = 0;
 
 	switch (gs_event.gesture_type) {
 	case GOODIX_GESTURE_FOD_DOWN:
+		if (cd->fod_finger)
+			break;
+		if (fod_id >= GOODIX_MAX_TOUCH)
+			fod_id = 0;
 		if (cd->fod_status <= 0 || cd->fod_status == 100 ||
-		    !gsx->fp_event || cd->nonui_status == 2 ||
+		    !gs_event.fp_flag || cd->nonui_status == 2 ||
 		    !(cd->gesture_type & GESTURE_FOD_PRESS)) {
 			ts_debug("not report FOD-DOWN");
 			break;
@@ -436,12 +435,13 @@ static int gsx_gesture_ist(struct goodix_ts_core *cd,
 		fody = le16_to_cpup((__le16 *)(gs_event.gesture_data + 2));
 		goodix_ts_scale_coords(cd, &fodx, &fody);
 		overlay_area = gs_event.gesture_data[4];
+		gsx->fod_slot = fod_id;
 		ts_info("fod down, x:%u y:%u overlap:%u id:%u",
-			fodx, fody, overlay_area, fod_id);
+			fodx, fody, overlay_area, gsx->fod_slot);
 		mutex_lock(&input_dev->mutex);
 		input_report_key(input_dev, BTN_INFO, 1);
 		input_sync(input_dev);
-		input_mt_slot(input_dev, fod_id);
+		input_mt_slot(input_dev, gsx->fod_slot);
 		input_mt_report_slot_state(input_dev, MT_TOOL_FINGER, 1);
 		input_report_key(input_dev, BTN_TOUCH, 1);
 		input_report_key(input_dev, BTN_TOOL_FINGER, 1);
@@ -451,24 +451,24 @@ static int gsx_gesture_ist(struct goodix_ts_core *cd,
 		input_sync(input_dev);
 		mutex_unlock(&input_dev->mutex);
 		cd->fod_finger = true;
-		gsx->fp_event = false;
 		xiaomi_touch_fod_press(1);
 		break;
 	case GOODIX_GESTURE_FOD_UP:
-		if (!gsx->fp_event || !cd->fod_finger)
+		if (!cd->fod_finger)
 			break;
-		ts_info("fod up, id:%u", fod_id);
+		ts_info("fod up, id:%u", gsx->fod_slot);
 		cd->fod_finger = false;
 		mutex_lock(&input_dev->mutex);
 		input_report_key(input_dev, BTN_INFO, 0);
 		input_report_abs(input_dev, ABS_MT_WIDTH_MAJOR, 0);
 		input_sync(input_dev);
-		input_mt_slot(input_dev, fod_id);
+		input_mt_slot(input_dev, gsx->fod_slot);
 		input_mt_report_slot_state(input_dev, MT_TOOL_FINGER, 0);
 		input_report_key(input_dev, BTN_TOUCH, 0);
 		input_report_key(input_dev, BTN_TOOL_FINGER, 0);
 		input_sync(input_dev);
 		mutex_unlock(&input_dev->mutex);
+		gsx->fod_slot = 0;
 		xiaomi_touch_fod_press(0);
 		break;
 	case GOODIX_GESTURE_DOUBLE_TAP:
@@ -525,9 +525,13 @@ static int gsx_gesture_before_suspend(struct goodix_ts_core *cd,
 {
 	int ret;
 	const struct goodix_ts_hw_ops *hw_ops = cd->hw_ops;
+	struct gesture_module *gsx = module->priv_data;
 
 	if (cd->gesture_type == 0)
 		return EVT_CONTINUE;
+
+	if (gsx)
+		gsx->fod_slot = 0;
 
 	ret = hw_ops->gesture(cd, cd->gesture_enabled);
 	if (ret)

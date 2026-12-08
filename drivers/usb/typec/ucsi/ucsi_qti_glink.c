@@ -917,11 +917,15 @@ static int ucsi_probe(struct platform_device *pdev)
 	atomic_set(&udev->rx_valid, 0);
 	atomic_set(&udev->state, PMIC_GLINK_STATE_UP);
 
+	memset(&client_data, 0, sizeof(client_data));
 	client_data.id = MSG_OWNER_UC;
 	client_data.name = "ucsi";
 	client_data.msg_cb = ucsi_callback;
 	client_data.priv = udev;
 	client_data.state_cb = ucsi_qti_state_cb;
+
+	udev->dev = dev;
+	platform_set_drvdata(pdev, udev);
 
 	udev->client = pmic_glink_register_client(dev, &client_data);
 	if (IS_ERR(udev->client)) {
@@ -957,9 +961,6 @@ static int ucsi_probe(struct platform_device *pdev)
 
 	dev_info(dev, "UCSI version: %x\n", version);
 	udev->ucsi_version = version;
-
-	platform_set_drvdata(pdev, udev);
-	udev->dev = dev;
 
 	ucsi_ipc_log = ipc_log_context_create(NUM_LOG_PAGES, "ucsi", 0);
 	if (!ucsi_ipc_log)

@@ -208,6 +208,8 @@ struct aw8622x {
 	struct ram ram;
 	struct timespec64 start, end;
 	struct aw8622x_container *rtp_container;
+	size_t rtp_container_cap;
+	unsigned char i2c_tx_buf[2049];
 
 	cdev_t vib_dev;
 

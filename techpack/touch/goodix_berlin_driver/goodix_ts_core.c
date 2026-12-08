@@ -1406,8 +1406,6 @@ static void goodix_ts_report_finger(struct goodix_ts_core *cd,
 	int fod_change = -1;
 	int i;
 
-	mutex_lock(&dev->mutex);
-
 	/* finger enters / leaves the FOD area (bit 3 of the event flag) */
 	if (fp_flag && (cd->fod_status > 0 && cd->fod_status != 100) && !cd->fod_finger) {
 		ts_info("fod down");
@@ -1464,8 +1462,6 @@ static void goodix_ts_report_finger(struct goodix_ts_core *cd,
 	}
 
 	input_sync(dev);
-
-	mutex_unlock(&dev->mutex);
 
 	/* local HBM and fod_press_status (they sleep, keep them out of the lock) */
 	if (fod_change >= 0)
@@ -1598,8 +1594,8 @@ static int goodix_ts_irq_setup(struct goodix_ts_core *core_data)
 		if (cpu_online(2)) {
 			struct irq_desc *desc = irq_to_desc(core_data->irq);
 
-			if (irq_set_affinity(core_data->irq, cpumask_of(2)) &&
-			    desc && desc->action && desc->action->thread)
+			irq_set_affinity(core_data->irq, cpumask_of(2));
+			if (desc && desc->action && desc->action->thread)
 				set_cpus_allowed_ptr(desc->action->thread,
 						     cpumask_of(2));
 		}

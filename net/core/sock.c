@@ -285,8 +285,8 @@ __u32 sysctl_wmem_max __read_mostly = (512 * 1024);
 EXPORT_SYMBOL(sysctl_wmem_max);
 __u32 sysctl_rmem_max __read_mostly = (1024 * 1024);
 EXPORT_SYMBOL(sysctl_rmem_max);
-__u32 sysctl_wmem_default __read_mostly = (512 * 1024);
-__u32 sysctl_rmem_default __read_mostly = (1024 * 1024);
+__u32 sysctl_wmem_default __read_mostly = SK_WMEM_MAX;
+__u32 sysctl_rmem_default __read_mostly = SK_RMEM_MAX;
 
 int sysctl_tstamp_allow_data __read_mostly = 1;
 

@@ -1387,8 +1387,8 @@ static int fts_irq_registration(struct fts_ts_data *ts_data)
 	if (!ret && cpu_online(2)) {
 		struct irq_desc *desc = irq_to_desc(ts_data->irq);
 
-		if (irq_set_affinity(ts_data->irq, cpumask_of(2)) &&
-		    desc && desc->action && desc->action->thread)
+		irq_set_affinity(ts_data->irq, cpumask_of(2));
+		if (desc && desc->action && desc->action->thread)
 			set_cpus_allowed_ptr(desc->action->thread,
 					     cpumask_of(2));
 	}
