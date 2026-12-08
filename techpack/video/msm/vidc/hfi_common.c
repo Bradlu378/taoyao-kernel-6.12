@@ -2993,24 +2993,24 @@ static int __init_regs_and_interrupts(struct venus_hfi_device *device,
 
 	hal->irq = res->irq;
 	hal->firmware_base = res->firmware_base;
-	hal->register_base = devm_ioremap(&res->pdev->dev,
-			res->register_base, res->register_size);
+	hal->register_base = ioremap(res->register_base, res->register_size);
 	hal->register_size = res->register_size;
 	if (!hal->register_base) {
 		d_vpr_e("could not map reg addr %pa of size %d\n",
 			&res->register_base, res->register_size);
-		goto error_irq_fail;
+		rc = -ENOMEM;
+		goto error_map_fail;
 	}
 
 	device->hal_data = hal;
-	rc = request_irq(res->irq, venus_hfi_isr, IRQF_TRIGGER_HIGH,
+	rc = request_irq(res->irq, venus_hfi_isr,
+			IRQF_TRIGGER_HIGH | IRQF_NO_AUTOEN,
 			"msm_vidc", device);
 	if (unlikely(rc)) {
 		d_vpr_e("%s: request_irq failed\n", __func__);
 		goto error_irq_fail;
 	}
 
-	disable_irq_nosync(res->irq);
 	d_vpr_h("firmware_base = %pa, reg_base = %pa, reg_size = %d\n",
 		&res->firmware_base, &res->register_base,
 		res->register_size);
@@ -3018,6 +3018,9 @@ static int __init_regs_and_interrupts(struct venus_hfi_device *device,
 	return rc;
 
 error_irq_fail:
+	device->hal_data = NULL;
+	iounmap(hal->register_base);
+error_map_fail:
 	kfree(hal);
 err_core_init:
 	return rc;
@@ -4346,10 +4349,6 @@ static struct venus_hfi_device *__add_device(u32 device_id,
 		goto err_cleanup;
 	}
 
-	rc = __init_regs_and_interrupts(hdevice, res);
-	if (rc)
-		goto err_cleanup;
-
 	hdevice->res = res;
 	hdevice->device_id = device_id;
 	hdevice->callback = (msm_vidc_callback) callback;
@@ -4370,6 +4369,10 @@ static struct venus_hfi_device *__add_device(u32 device_id,
 		goto err_cleanup;
 	}
 
+	rc = __init_regs_and_interrupts(hdevice, res);
+	if (rc)
+		goto err_cleanup;
+
 	if (!hal_ctxt.dev_count)
 		INIT_LIST_HEAD(&hal_ctxt.dev_head);
 
@@ -4382,10 +4385,18 @@ static struct venus_hfi_device *__add_device(u32 device_id,
 	return hdevice;
 
 err_cleanup:
-	if (hdevice->vidc_workq)
+	if (hdevice->venus_pm_workq) {
+		destroy_workqueue(hdevice->venus_pm_workq);
+		hdevice->venus_pm_workq = NULL;
+	}
+	if (hdevice->vidc_workq) {
 		destroy_workqueue(hdevice->vidc_workq);
+		hdevice->vidc_workq = NULL;
+	}
 	kfree(hdevice->response_pkt);
+	hdevice->response_pkt = NULL;
 	kfree(hdevice->raw_packet);
+	hdevice->raw_packet = NULL;
 	return NULL;
 }
 

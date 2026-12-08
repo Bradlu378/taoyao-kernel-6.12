@@ -3874,9 +3874,9 @@ retry:
 	}
 
 	drm_for_each_crtc(crtc, dev) {
-		struct drm_mode_set mode_set;
-
-		mode_set.crtc = crtc;
+		struct drm_mode_set mode_set = {
+			.crtc = crtc,
+		};
 
 		ret = _sde_kms_helper_set_config(&mode_set, state);
 		if (ret != 0)

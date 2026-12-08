@@ -343,7 +343,8 @@ void ion_pages_sync_for_device(struct device *dev, struct page *page,
 	 */
 	sg_dma_address(&sg) = page_to_phys(page);
 	sg_dma_len(&sg) = size;
-	dma_sync_sg_for_device(dev, &sg, 1, dir);
+	if (dir != DMA_FROM_DEVICE)
+		dma_sync_sg_for_device(dev, &sg, 1, DMA_TO_DEVICE);
 	if (dir == DMA_FROM_DEVICE || dir == DMA_BIDIRECTIONAL)
 		dma_sync_sg_for_cpu(dev, &sg, 1, DMA_FROM_DEVICE);
 }

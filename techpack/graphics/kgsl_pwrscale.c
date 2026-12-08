@@ -804,13 +804,28 @@ static void kgsl_pwrscale_tz_init(struct kgsl_device *device, struct platform_de
 	pwrscale->devfreq_notify_worker = kthread_create_worker(0, "kgsl_devfreq_notifier");
 	if (IS_ERR(pwrscale->devfreq_notify_worker)) {
 		ret = PTR_ERR(pwrscale->devfreq_notify_worker);
+		pwrscale->devfreq_notify_worker = NULL;
+		destroy_workqueue(pwrscale->devfreq_wq);
+		pwrscale->devfreq_wq = NULL;
+		device->pwrscale.enabled = false;
 		dev_err(device->dev, "Failed to create devfreq notify worker ret: %d\n", ret);
 		return;
 	}
 
+	INIT_WORK(&pwrscale->devfreq_suspend_ws, do_devfreq_suspend);
+	INIT_WORK(&pwrscale->devfreq_resume_ws, do_devfreq_resume);
+	kthread_init_work(&pwrscale->devfreq_notify_work, do_devfreq_notify);
+	sched_set_fifo(pwrscale->devfreq_notify_worker->task);
+	pwrscale->next_governor_call = ktime_add_us(ktime_get(),
+			KGSL_GOVERNOR_CALL_INTERVAL);
+
 	ret = msm_adreno_tz_init();
 	if (ret) {
 		dev_err(device->dev, "Failed to add adreno tz governor: %d\n", ret);
+		kthread_destroy_worker(pwrscale->devfreq_notify_worker);
+		pwrscale->devfreq_notify_worker = NULL;
+		destroy_workqueue(pwrscale->devfreq_wq);
+		pwrscale->devfreq_wq = NULL;
 		device->pwrscale.enabled = false;
 		return;
 	}
@@ -819,28 +834,26 @@ static void kgsl_pwrscale_tz_init(struct kgsl_device *device, struct platform_de
 			governor, &adreno_tz_data);
 	if (IS_ERR_OR_NULL(devfreq)) {
 		device->pwrscale.enabled = false;
-		ret = PTR_ERR(devfreq);
+		ret = devfreq ? PTR_ERR(devfreq) : -EINVAL;
 		msm_adreno_tz_exit();
+		kthread_destroy_worker(pwrscale->devfreq_notify_worker);
+		pwrscale->devfreq_notify_worker = NULL;
+		destroy_workqueue(pwrscale->devfreq_wq);
+		pwrscale->devfreq_wq = NULL;
 		dev_err(device->dev, "Failed to add devfreq device for %s governor: %d\n",
 			governor, ret);
 		return;
 	}
 
-	pwrscale->enabled = true;
 	pwrscale->devfreqptr = devfreq;
+	smp_wmb();
+	pwrscale->enabled = true;
 
 	if (adreno_tz_data.bus.num)
 		pwrscale_busmon_create(device, pdev, pwrscale->freq_table);
 
 	WARN_ON(sysfs_create_link(&device->dev->kobj,
 			&devfreq->dev.kobj, "devfreq"));
-
-	INIT_WORK(&pwrscale->devfreq_suspend_ws, do_devfreq_suspend);
-	INIT_WORK(&pwrscale->devfreq_resume_ws, do_devfreq_resume);
-	kthread_init_work(&pwrscale->devfreq_notify_work, do_devfreq_notify);
-	sched_set_fifo(pwrscale->devfreq_notify_worker->task);
-	pwrscale->next_governor_call = ktime_add_us(ktime_get(),
-			KGSL_GOVERNOR_CALL_INTERVAL);
 }
 
 void kgsl_pwrscale_init(struct kgsl_device *device, struct platform_device *pdev)

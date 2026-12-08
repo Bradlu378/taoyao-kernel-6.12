@@ -354,8 +354,8 @@ static int video_cc_sc7280_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	ret = pm_runtime_get_sync(&pdev->dev);
-	if (ret)
+	ret = pm_runtime_resume_and_get(&pdev->dev);
+	if (ret < 0)
 		return ret;
 
 	/* Keep some clocks always-on */
@@ -367,8 +367,11 @@ static int video_cc_sc7280_probe(struct platform_device *pdev)
 	video_cc_sc7280_desc.num_gdscs = 0;
 
 	ret = qcom_cc_really_probe(&pdev->dev, &video_cc_sc7280_desc, regmap);
+	video_cc_sc7280_desc.gdscs = video_cc_sc7280_gdscs;
+	video_cc_sc7280_desc.num_gdscs = ARRAY_SIZE(video_cc_sc7280_gdscs);
 	if (ret) {
 		dev_err(&pdev->dev, "Failed to register VIDEO CC clocks ret=%d\n", ret);
+		pm_runtime_put_sync(&pdev->dev);
 		return ret;
 	}
 

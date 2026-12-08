@@ -122,9 +122,13 @@ normal_alloc:
 	if (IS_ERR(page))
 		return page;
 
-	if ((MAKE_ION_ALLOC_DMA_READY && vmid <= 0) || !(*from_pool))
-		ion_pages_sync_for_device(dev, page, PAGE_SIZE << order,
-					  DMA_BIDIRECTIONAL);
+	if ((MAKE_ION_ALLOC_DMA_READY && vmid <= 0) || !(*from_pool)) {
+		enum dma_data_direction dir =
+			(cached && vmid <= 0 && !MAKE_ION_ALLOC_DMA_READY) ?
+			DMA_TO_DEVICE : DMA_BIDIRECTIONAL;
+
+		ion_pages_sync_for_device(dev, page, PAGE_SIZE << order, dir);
+	}
 
 	return page;
 }

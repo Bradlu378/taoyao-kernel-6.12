@@ -1015,8 +1015,8 @@ static int disp_cc_sc7280_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	ret = pm_runtime_get_sync(&pdev->dev);
-	if (ret)
+	ret = pm_runtime_resume_and_get(&pdev->dev);
+	if (ret < 0)
 		return ret;
 
 	clk_lucid_pll_configure(&disp_cc_pll0, regmap, &disp_cc_pll0_config);
@@ -1028,6 +1028,8 @@ static int disp_cc_sc7280_probe(struct platform_device *pdev)
 	disp_cc_sc7280_desc.num_gdscs = 0;
 
 	ret = qcom_cc_really_probe(&pdev->dev, &disp_cc_sc7280_desc, regmap);
+	disp_cc_sc7280_desc.gdscs = disp_cc_sc7280_gdscs;
+	disp_cc_sc7280_desc.num_gdscs = ARRAY_SIZE(disp_cc_sc7280_gdscs);
 	if (ret) {
 		if (ret != -EPROBE_DEFER)
 			dev_err(&pdev->dev, "Failed to register DISP CC clocks ret=%d\n", ret);

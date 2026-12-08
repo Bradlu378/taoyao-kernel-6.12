@@ -212,28 +212,67 @@ void msm_gem_put_pages(struct drm_gem_object *obj)
 	/* when we start tracking the pin count, then do something here */
 }
 
+static void msm_gem_sync_sgt(struct drm_device *drm,
+		struct msm_gem_object *msm_obj,
+		enum dma_data_direction dir, bool for_cpu)
+{
+	struct sg_table *sgt = msm_obj->sgt;
+	struct device *aspace_dev;
+	struct scatterlist *s;
+	unsigned int nents;
+	int i;
+
+	if (!sgt || !sgt->sgl)
+		return;
+
+	nents = sgt->orig_nents ? sgt->orig_nents : sgt->nents;
+	aspace_dev = msm_gem_get_aspace_device(msm_obj->aspace);
+	if (aspace_dev && sg_dma_len(sgt->sgl)) {
+		if (for_cpu) {
+			dma_sync_sg_for_cpu(aspace_dev, sgt->sgl, nents, dir);
+		} else {
+			dma_sync_sg_for_device(aspace_dev, sgt->sgl, nents, dir);
+			if (dir == DMA_BIDIRECTIONAL)
+				dma_sync_sg_for_cpu(aspace_dev, sgt->sgl, nents,
+						DMA_FROM_DEVICE);
+		}
+		return;
+	}
+
+	if (!drm || !drm->dev || dev_is_dma_coherent(drm->dev))
+		return;
+
+	for_each_sg(sgt->sgl, s, nents, i) {
+		struct scatterlist sg;
+
+		sg_init_table(&sg, 1);
+		sg_set_page(&sg, sg_page(s), s->length, s->offset);
+		sg_dma_address(&sg) = sg_phys(s);
+		sg_dma_len(&sg) = s->length;
+		if (for_cpu) {
+			dma_sync_sg_for_cpu(drm->dev, &sg, 1, dir);
+		} else {
+			dma_sync_sg_for_device(drm->dev, &sg, 1, dir);
+			if (dir == DMA_BIDIRECTIONAL)
+				dma_sync_sg_for_cpu(drm->dev, &sg, 1,
+						DMA_FROM_DEVICE);
+		}
+	}
+}
+
 void msm_gem_sync(struct drm_gem_object *obj)
 {
 	struct msm_gem_object *msm_obj;
-	struct device *aspace_dev;
 
 	if (!obj)
 		return;
 
 	msm_obj = to_msm_bo(obj);
 
-	if (msm_obj->vram_node)
+	if (msm_obj->vram_node || !msm_obj->sgt)
 		return;
-	/*
-	 * dma_sync_sg_for_device synchronises a single contiguous or
-	 * scatter/gather mapping for the CPU and device.
-	 */
-	aspace_dev = msm_gem_get_aspace_device(msm_obj->aspace);
-	if (aspace_dev)
-		dma_sync_sg_for_device(aspace_dev, msm_obj->sgt->sgl,
-				msm_obj->sgt->nents, DMA_BIDIRECTIONAL);
-	else
-		DRM_ERROR("failed to get aspace_device\n");
+
+	msm_gem_sync_sgt(obj->dev, msm_obj, DMA_BIDIRECTIONAL, false);
 }
 
 
@@ -912,7 +951,10 @@ void msm_gem_vunmap(struct drm_gem_object *obj, enum msm_gem_lock subclass)
 
 static inline enum dma_data_direction msm_op_to_dma_dir(u32 op)
 {
-	if (op & MSM_PREP_READ)
+	if ((op & (MSM_PREP_READ | MSM_PREP_WRITE)) ==
+	    (MSM_PREP_READ | MSM_PREP_WRITE))
+		return DMA_BIDIRECTIONAL;
+	else if (op & MSM_PREP_READ)
 		return DMA_FROM_DEVICE;
 	else if (op & MSM_PREP_WRITE)
 		return DMA_TO_DEVICE;
@@ -940,11 +982,12 @@ int msm_gem_cpu_prep(struct drm_gem_object *obj, uint32_t op, ktime_t *timeout)
 		return ret;
 
 	/* cache maintenance */
+	mutex_lock(&msm_obj->lock);
 	if (msm_obj->flags & MSM_BO_CACHED) {
-		dma_sync_sgtable_for_cpu(dev->dev, msm_obj->sgt,
-					 msm_op_to_dma_dir(op));
+		msm_gem_sync_sgt(dev, msm_obj, msm_op_to_dma_dir(op), true);
 		msm_obj->last_cpu_prep_op = op;
 	}
+	mutex_unlock(&msm_obj->lock);
 
 	return 0;
 }
@@ -954,13 +997,16 @@ int msm_gem_cpu_fini(struct drm_gem_object *obj)
 	/* cache maintenance */
 	struct drm_device *dev = obj->dev;
 	struct msm_gem_object *msm_obj = to_msm_bo(obj);
+
+	mutex_lock(&msm_obj->lock);
 	if (msm_obj->flags & MSM_BO_CACHED) {
 		/* fini without a prep is almost certainly a userspace error */
-		WARN_ON(msm_obj->last_cpu_prep_op == 0);
-		dma_sync_sgtable_for_device(dev->dev, msm_obj->sgt,
-			msm_op_to_dma_dir(msm_obj->last_cpu_prep_op));
+		WARN_ON_ONCE(msm_obj->last_cpu_prep_op == 0);
+		msm_gem_sync_sgt(dev, msm_obj,
+			msm_op_to_dma_dir(msm_obj->last_cpu_prep_op), false);
 		msm_obj->last_cpu_prep_op = 0;
 	}
+	mutex_unlock(&msm_obj->lock);
 
 	return 0;
 }

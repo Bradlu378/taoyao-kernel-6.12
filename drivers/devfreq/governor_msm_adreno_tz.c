@@ -62,7 +62,7 @@ static unsigned long acc_total, acc_relative_busy;
 /*
  * Returns GPU suspend time in millisecond.
  */
-u64 suspend_time_ms(void)
+static u64 suspend_time_ms(void)
 {
 	u64 suspend_sampling_time;
 	u64 time_diff = 0;
@@ -461,7 +461,7 @@ static int __tz_init(struct devfreq *devfreq)
 			&version, sizeof(version));
 	if (ret != 0 || version > MAX_TZ_VERSION) {
 		pr_err(TAG "tz_init failed\n");
-		return ret;
+		return ret ? ret : -EINVAL;
 	}
 
 	return 0;
@@ -475,8 +475,16 @@ static int tz_start(struct devfreq *devfreq)
 	if (ret)
 		return ret;
 
-	for (i = 0; adreno_tz_attr_list[i] != NULL; i++)
-		device_create_file(&devfreq->dev, adreno_tz_attr_list[i]);
+	for (i = 0; adreno_tz_attr_list[i] != NULL; i++) {
+		ret = device_create_file(&devfreq->dev, adreno_tz_attr_list[i]);
+		if (ret) {
+			while (--i >= 0)
+				device_remove_file(&devfreq->dev,
+						   adreno_tz_attr_list[i]);
+			devfreq->data = NULL;
+			return ret;
+		}
+	}
 
 	return 0;
 }
@@ -529,7 +537,9 @@ static int tz_handler(struct devfreq *devfreq, unsigned int event, void *data)
 		break;
 
 	case DEVFREQ_GOV_SUSPEND:
+		mutex_lock(&devfreq->lock);
 		result = tz_suspend(devfreq);
+		mutex_unlock(&devfreq->lock);
 		if (!result) {
 			spin_lock(&suspend_lock);
 			/* Collect the start sample for suspend time */
@@ -569,13 +579,13 @@ int msm_adreno_tz_reinit(struct devfreq *devfreq)
 }
 EXPORT_SYMBOL_GPL(msm_adreno_tz_reinit);
 
-int msm_adreno_tz_init(void)
+static int __init msm_adreno_tz_init(void)
 {
 	return devfreq_add_governor(&msm_adreno_tz);
 }
 subsys_initcall(msm_adreno_tz_init);
 
-void msm_adreno_tz_exit(void)
+static void __exit msm_adreno_tz_exit(void)
 {
 	int ret = devfreq_remove_governor(&msm_adreno_tz);
 

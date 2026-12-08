@@ -705,9 +705,13 @@ static void _dma_cache_op(struct device *dev, struct page *page,
 {
 	struct scatterlist sgl;
 
+	if (!dev)
+		return;
+
 	sg_init_table(&sgl, 1);
 	sg_set_page(&sgl, page, PAGE_SIZE, 0);
 	sg_dma_address(&sgl) = page_to_phys(page);
+	sg_dma_len(&sgl) = PAGE_SIZE;
 
 	/*
 	 * APIs for Cache Maintenance Operations are updated in kernel
@@ -731,9 +735,10 @@ static void _dma_cache_op(struct device *dev, struct page *page,
 		dma_sync_sg_for_device(dev, &sgl, 1, DMA_TO_DEVICE);
 		break;
 	case KGSL_CACHE_OP_INV:
-		dma_sync_sg_for_device(dev, &sgl, 1, DMA_FROM_DEVICE);
 #if (KERNEL_VERSION(6, 1, 0) <= LINUX_VERSION_CODE)
 		dma_sync_sg_for_cpu(dev, &sgl, 1, DMA_FROM_DEVICE);
+#else
+		dma_sync_sg_for_device(dev, &sgl, 1, DMA_FROM_DEVICE);
 #endif
 		break;
 	}

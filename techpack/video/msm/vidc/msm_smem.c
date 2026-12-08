@@ -246,13 +246,14 @@ int msm_smem_map_dma_buf(struct msm_vidc_inst *inst, struct msm_smem *smem)
 		goto fail_map_dma_buf;
 	}
 	temp = (u32)iova;
-	if ((dma_addr_t)temp != iova) {
-		s_vpr_e(inst->sid, "iova(%pa) truncated to %#x", &iova, temp);
+	if ((dma_addr_t)temp != iova || smem->offset > U32_MAX - temp) {
+		s_vpr_e(inst->sid, "iova(%pa) + offset(%#x) overflows 32-bit\n",
+			&iova, smem->offset);
 		rc = -EINVAL;
 		goto fail_iova_truncation;
 	}
 
-	smem->device_addr = (u32)iova + smem->offset;
+	smem->device_addr = temp + smem->offset;
 
 	smem->refcount++;
 	return 0;
@@ -557,20 +558,19 @@ int msm_smem_cache_operations(struct dma_buf *dbuf,
 
 	switch (cache_op) {
 	case SMEM_CACHE_CLEAN:
-	case SMEM_CACHE_CLEAN_INVALIDATE:
-		rc = dma_buf_begin_cpu_access_partial(dbuf, DMA_TO_DEVICE,
-				offset, size);
-		if (rc)
-			break;
 		rc = dma_buf_end_cpu_access_partial(dbuf, DMA_TO_DEVICE,
 				offset, size);
 		break;
 	case SMEM_CACHE_INVALIDATE:
 		rc = dma_buf_begin_cpu_access_partial(dbuf, DMA_FROM_DEVICE,
 				offset, size);
+		break;
+	case SMEM_CACHE_CLEAN_INVALIDATE:
+		rc = dma_buf_end_cpu_access_partial(dbuf, DMA_TO_DEVICE,
+				offset, size);
 		if (rc)
 			break;
-		rc = dma_buf_end_cpu_access_partial(dbuf, DMA_FROM_DEVICE,
+		rc = dma_buf_begin_cpu_access_partial(dbuf, DMA_FROM_DEVICE,
 				offset, size);
 		break;
 	default:
