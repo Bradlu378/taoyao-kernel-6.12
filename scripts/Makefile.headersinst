@@ -16,7 +16,15 @@ include $(srctree)/scripts/Kbuild.include
 
 src := $(srctree)/$(obj)
 gen := $(objtree)/$(subst include/,include/generated/,$(obj))
-dst := usr/include
+dst ?= usr/include
+
+ifeq ($(wildcard $(objtree)/.config),)
+unifdef-flags := -DCONFIG_MACH_XIAOMI_TAOYAO=1 -DCONFIG_TARGET_PRODUCT_TAOYAO=1
+else ifneq ($(shell grep -s '^CONFIG_MACH_XIAOMI_TAOYAO=y' $(objtree)/.config),)
+unifdef-flags := -DCONFIG_MACH_XIAOMI_TAOYAO=1 -DCONFIG_TARGET_PRODUCT_TAOYAO=1
+else
+unifdef-flags := -UCONFIG_MACH_XIAOMI_TAOYAO -UCONFIG_TARGET_PRODUCT_TAOYAO
+endif
 
 -include $(src)/Kbuild
 
@@ -26,7 +34,8 @@ src-subdirs := $(patsubst $(src)/%/,%,$(filter %/, $(wildcard $(src)/*/)))
 gen-subdirs := $(patsubst $(gen)/%/,%,$(filter %/, $(wildcard $(gen)/*/)))
 all-subdirs := $(sort $(src-subdirs) $(gen-subdirs))
 
-src-headers := $(if $(src-subdirs), $(shell cd $(src) && find $(src-subdirs) -name '*.h'))
+src-top-headers := $(patsubst $(src)/%,%,$(wildcard $(src)/*.h))
+src-headers := $(src-top-headers) $(if $(src-subdirs), $(shell cd $(src) && find $(src-subdirs) -name '*.h'))
 src-headers := $(filter-out $(no-export-headers), $(src-headers))
 gen-headers := $(if $(gen-subdirs), $(shell cd $(gen) && find $(gen-subdirs) -name '*.h'))
 gen-headers := $(filter-out $(no-export-headers), $(gen-headers))
@@ -45,9 +54,17 @@ gen-headers := $(addprefix $(dst)/, $(gen-headers))
 all-headers := $(src-headers) $(gen-headers)
 
 # Work out what needs to be removed
-old-subdirs := $(wildcard $(all-subdirs))
-old-headers := $(if $(old-subdirs),$(shell find $(old-subdirs) -name '*.h'))
-unwanted    := $(filter-out $(all-headers), $(old-headers))
+old-subdirs     := $(wildcard $(all-subdirs))
+old-top-headers := $(wildcard $(addprefix $(dst)/, $(src-top-headers)))
+old-headers     := $(old-top-headers) $(if $(old-subdirs),$(shell find $(old-subdirs) -name '*.h'))
+ifeq ($(HDR_OVERLAY),1)
+unwanted        :=
+else
+keep-headers    := $(foreach d,$(overlay-srcs),$(addprefix $(dst)/, \
+	$(patsubst $(srctree)/$(d)/%,%,$(wildcard $(srctree)/$(d)/*.h)) \
+	$(shell cd $(srctree)/$(d) 2>/dev/null && find . -mindepth 2 -name '*.h' | sed 's|^\./||')))
+unwanted        := $(filter-out $(all-headers) $(keep-headers), $(old-headers))
+endif
 
 # Create directories
 existing-dirs := $(sort $(dir $(old-headers)))
@@ -57,7 +74,7 @@ $(if $(new-dirs), $(shell mkdir -p $(new-dirs)))
 
 # Rules
 quiet_cmd_install = HDRINST $@
-      cmd_install = $(CONFIG_SHELL) $(srctree)/scripts/headers_install.sh $< $@
+      cmd_install = $(CONFIG_SHELL) $(srctree)/scripts/headers_install.sh $< $@ $(unifdef-flags)
 
 $(src-headers): $(dst)/%.h: $(src)/%.h $(srctree)/scripts/headers_install.sh FORCE
 	$(call if_changed,install)

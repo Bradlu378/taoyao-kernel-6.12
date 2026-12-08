@@ -5,6 +5,9 @@
 #define LSM_EVENT_TIMESTAMP_MODE_SUPPORT
 
 #include <linux/types.h>
+#ifndef __KERNEL__
+#include <stdbool.h>
+#endif
 
 #define SNDRV_LSM_VERSION SNDRV_PROTOCOL_VERSION(0, 3, 2)
 
@@ -91,7 +94,7 @@ struct snd_lsm_ep_det_thres {
  */
 struct snd_lsm_detect_mode {
 	enum lsm_detection_mode mode;
-	_Bool detect_failure;
+	bool detect_failure;
 };
 
 /*
@@ -107,7 +110,7 @@ struct snd_lsm_gain {
  * @poll_en: Polling enable or disable
  */
 struct snd_lsm_poll_enable {
-	_Bool poll_en;
+	bool poll_en;
 };
 
 /*
@@ -126,7 +129,7 @@ struct snd_lsm_sound_model_v2 {
 	__u32 data_size;
 	enum lsm_detection_mode detection_mode;
 	__u8 num_confidence_levels;
-	_Bool detect_failure;
+	bool detect_failure;
 };
 
 struct snd_lsm_session_data {
@@ -181,8 +184,8 @@ struct snd_lsm_detection_params {
 	__u8 *conf_level;
 	enum lsm_detection_mode detect_mode;
 	__u8 num_confidence_levels;
-	_Bool detect_failure;
-	_Bool poll_enable;
+	bool detect_failure;
+	bool poll_enable;
 };
 
 /*

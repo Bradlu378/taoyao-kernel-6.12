@@ -1165,6 +1165,19 @@ PHONY += headers
 ifeq ($(KBUILD_EXTMOD),)
 PHONY += archheaders archscripts
 hdr-inst := -f $(srctree)/scripts/Makefile.headersinst obj
+techpack-uapi-dirs := \
+	techpack/audio/include/uapi \
+	techpack/camera/include/uapi \
+	techpack/camera/include/uapi/camera \
+	techpack/dataipa/drivers/platform/msm/include/uapi \
+	techpack/datarmnet-ext/mem/include/uapi \
+	techpack/display/include/uapi \
+	techpack/dsp/include/uapi \
+	techpack/graphics/include/uapi \
+	techpack/nfc/include/uapi \
+	techpack/securemsm/include/uapi \
+	techpack/video/include/uapi \
+	techpack/video/include/uapi/vidc
 headers: $(version_h) scripts_unifdef uapi-asm-generic archheaders archscripts
 else
 hdr-prefix = $(KBUILD_EXTMOD)/
@@ -1176,8 +1189,17 @@ export INSTALL_HDR_PATH = $(objtree)/$(hdr-prefix)usr
 quiet_cmd_headers_install = INSTALL $(INSTALL_HDR_PATH)/include
       cmd_headers_install = \
 	mkdir -p $(INSTALL_HDR_PATH); \
-	rsync -mrl --include='*/' --include='*\.h' --exclude='*' \
-	$(hdr-prefix)usr/include $(INSTALL_HDR_PATH);
+	if command -v rsync >/dev/null 2>&1; then \
+		rsync -mrl --include='*/' --include='*\.h' --exclude='*' \
+		$(hdr-prefix)usr/include $(INSTALL_HDR_PATH); \
+	elif [ "$(abspath $(hdr-prefix)usr)" != "$(abspath $(INSTALL_HDR_PATH))" ]; then \
+		mkdir -p $(INSTALL_HDR_PATH)/include; \
+		(cd $(hdr-prefix)usr/include && find . -name '*.h' -print | \
+		 while IFS= read -r f; do \
+			mkdir -p "$(abspath $(INSTALL_HDR_PATH))/include/$$(dirname "$$f")"; \
+			cp -pf "$$f" "$(abspath $(INSTALL_HDR_PATH))/include/$$f"; \
+		 done); \
+	fi
 
 PHONY += headers_install
 headers_install: headers
@@ -1186,9 +1208,20 @@ headers_install: headers
 headers:
 ifeq ($(KBUILD_EXTMOD),)
 	$(if $(filter um, $(SRCARCH)), $(error Headers not exportable for UML))
-endif
+	$(Q)$(MAKE) $(hdr-inst)=include/uapi overlay-srcs="$(techpack-uapi-dirs)"
+	$(Q)$(MAKE) $(hdr-inst)=arch/$(SRCARCH)/include/uapi
+	$(Q)set -e; for d in $(techpack-uapi-dirs); do \
+		if [ -d "$(srctree)/$$d" ]; then \
+			$(MAKE) $(hdr-inst)=$$d HDR_OVERLAY=1; \
+		fi; \
+	done
+	$(Q)if [ -d "$(srctree)/techpack/audio/include/uapi" ]; then \
+		$(MAKE) $(hdr-inst)=techpack/audio/include/uapi dst=usr/include/audio; \
+	fi
+else
 	$(Q)$(MAKE) $(hdr-inst)=$(hdr-prefix)include/uapi
 	$(Q)$(MAKE) $(hdr-inst)=$(hdr-prefix)arch/$(SRCARCH)/include/uapi
+endif
 
 ifeq ($(KBUILD_EXTMOD),)
 

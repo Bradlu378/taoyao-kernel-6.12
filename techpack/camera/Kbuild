@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Qualcomm's yupik set, as config/yupikcameraconf.h selects it: ISP, ICP, JPEG, LRME and the sensor modules
-cam_include_dirs := $(shell find $(srctree)/techpack/camera -name '*.h' -printf '%h\n' | sort -u)
+cam_include_dirs := $(shell find $(srctree)/techpack/camera -name '*.h' -print | sed 's|/[^/]*$$||' | sort -u)
 ccflags-y += -include $(srctree)/techpack/camera/config/yupikcameraconf.h $(addprefix -I,$(cam_include_dirs)) \
 	-I$(srctree)/techpack/camera/include/uapi/camera -I$(srctree)/techpack/camera/include/uapi -I$(srctree)/techpack/camera
 

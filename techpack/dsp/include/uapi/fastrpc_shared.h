@@ -6,7 +6,13 @@
 #ifndef FASTRPC_IOCTL_H
 #define FASTRPC_IOCTL_H
 
+#include <linux/ioctl.h>
 #include <linux/types.h>
+#ifndef __KERNEL__
+#include <stddef.h>
+#include <stdint.h>
+#include <sys/types.h>
+#endif
 
 #define remote_arg_t    union remote_arg
 /* Map and unmap IOCTL methods reserved memory size for future extensions */
@@ -24,7 +30,7 @@
 #define FASTRPC_IOCTL_INVOKE_ATTRS \
 				_IOWR('R', 7, struct fastrpc_ioctl_invoke_attrs)
 #define FASTRPC_IOCTL_GETINFO	_IOWR('R', 8, uint32_t)
-//#define FASTRPC_IOCTL_GETPERF	_IOWR('R', 9, struct fastrpc_ioctl_perf)
+/* #define FASTRPC_IOCTL_GETPERF	_IOWR('R', 9, struct fastrpc_ioctl_perf) */
 #define FASTRPC_IOCTL_INIT_ATTRS _IOWR('R', 10, struct fastrpc_ioctl_init_attrs)
 #define FASTRPC_IOCTL_INVOKE_CRC _IOWR('R', 11, struct fastrpc_ioctl_invoke_crc)
 #define FASTRPC_IOCTL_CONTROL   _IOWR('R', 12, struct fastrpc_ioctl_control)

@@ -6,6 +6,12 @@
 #ifndef _RMNET_MEM_UAPI_H_
 #define _RMNET_MEM_UAPI_H_
 
+#ifdef __KERNEL__
+#include <linux/types.h>
+#else
+#include <stdint.h>
+#endif
+
 #define POOL_LEN 4
 #define RMNET_MEM_MSG_PAYLOAD_SIZE 1000
 /* These parameters can't exceed 15*/

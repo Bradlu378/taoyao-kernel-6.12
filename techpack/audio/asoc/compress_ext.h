@@ -6,6 +6,11 @@
 #ifndef _COMPRESS_EXT
 #define _COMPRESS_EXT
 
+#include <sound/compress_params.h>
+#include <sound/compress_offload.h>
+
+#ifndef _SND_COMPRESS_QCOM_OFFLOAD_EXT
+#define _SND_COMPRESS_QCOM_OFFLOAD_EXT
 #define SNDRV_COMPRESS_RENDER_MODE_AUDIO_MASTER 0
 #define SNDRV_COMPRESS_RENDER_MODE_STC_MASTER 1
 
@@ -44,7 +49,10 @@ enum sndrv_compress_encoder_ext {
 #define SNDRV_COMPRESS_LATENCY_MODE SNDRV_COMPRESS_LATENCY_MODE
 
 #define SNDRV_COMPRESS_DSP_POSITION 10
+#endif
 
+#ifndef _SND_COMPRESS_QCOM_CODECS_EXT
+#define _SND_COMPRESS_QCOM_CODECS_EXT
 #define COMPRESSED_TIMESTAMP_FLAG 0x0001
 
 #define SND_AUDIOCODEC_TRUEHD                ((__u32) 0x00001001)
@@ -52,7 +60,10 @@ enum sndrv_compress_encoder_ext {
 #define SND_AUDIOCODEC_AC3                   ((__u32) 0x00001008)
 #define SND_AUDIOCODEC_DTS                   ((__u32) 0x0000100A)
 #define SND_AUDIOCODEC_EAC3                  ((__u32) 0x0000100B)
+#endif
 
+#ifndef _SND_COMPRESS_QCOM_METADATA_EXT
+#define _SND_COMPRESS_QCOM_METADATA_EXT
 /** struct snd_codec_metadata
 * @length: Length of the encoded buffer.
 * @offset: Offset from the buffer address to the first byte of the first
@@ -67,5 +78,6 @@ struct snd_codec_metadata {
 	__u64 timestamp;
 	__u32 reserved[4];
 };
+#endif
 
 #endif /* _COMPRESS_EXT */

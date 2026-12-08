@@ -89,6 +89,7 @@ struct custom_stereo_param {
 							MAX_DS2_CTRL_PARAMS)
 #define TOTAL_LENGTH_DS2_PARAM (TOTAL_LENGTH_DOLBY_PARAM + 1)
 
+#ifdef __KERNEL__
 int msm_ds2_dap_update_port_parameters(struct snd_hwdep *hw,  struct file *file,
 				       _Bool open);
 int msm_ds2_dap_ioctl(struct snd_hwdep *hw, struct file *file,
@@ -101,4 +102,5 @@ int msm_ds2_dap_init(int port_id, int copp_idx, int channels,
 void msm_ds2_dap_deinit(int port_id);
 int msm_ds2_dap_set_custom_stereo_onoff(int port_id, int copp_idx,
 					_Bool is_custom_stereo_enabled);
+#endif
 #endif

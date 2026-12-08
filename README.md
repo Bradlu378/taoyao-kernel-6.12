@@ -79,6 +79,7 @@ Primary build outputs:
 - Base SoC DTB (`vendor_boot`): `out/arch/arm64/boot/dts/vendor/qcom/yupik-taoyao.dtb`
 - Board DTBO (`dtbo`): `out/arch/arm64/boot/dts/vendor/qcom/taoyao-sm7325-overlay.dtbo`
 - First-stage `vendor_boot` module resolver: [`scripts/gen_vendor_boot_modules.py`](scripts/gen_vendor_boot_modules.py)
+- Userspace UAPI headers (`make headers_install`): exports core and Qualcomm `techpack` UAPI headers (`LA.UM.9.14` / `lahaina` ABI) directly for inline AOSP/LineageOS builds without a separate `msm-5.4` header tree
 
 ## Support Development
 

@@ -69,9 +69,9 @@ QMI_CLIENTS = [
 SOFT_PRE_EDGES = {
     "adsp_loader_dlkm": ["qcom_q6v5_pas", "arm_smmu", "clk_rpmh", "qcom_rpmh", "smp2p"],
     "cdsp_loader": ["qcom_q6v5_pas", "arm_smmu", "clk_rpmh", "qcom_rpmh", "smp2p"],
-    "dwc3_msm": ["phy_generic", "phy_msm_snps_hs", "phy_msm_ssusb_qmp", "ucsi_glink"],
-    "msm_vidc": ["videocc_yupik", "arm_smmu", "icc_bcm_voter"],
-    "ufs_qcom": ["phy_qcom_ufs_qmp_v4", "qcom_rpmh", "icc_bcm_voter"],
+    "dwc3_msm": ["phy_generic", "phy_msm_snps_hs", "phy_msm_ssusb_qmp", "ucsi_qti_glink"],
+    "msm_vidc": ["videocc_sc7280", "arm_smmu", "icc_bcm_voter"],
+    "ufs_qcom": ["phy_qcom_ufs", "phy_qcom_ufs_qmp_v4_yupik", "qcom_rpmh", "icc_bcm_voter"],
     "memlat": ["qcom_dcvs"],
     "tx_macro_dlkm": ["pinctrl_lpi_dlkm", "pinctrl_wcd_dlkm"],
     "rx_macro_dlkm": ["pinctrl_lpi_dlkm", "pinctrl_wcd_dlkm"],

@@ -80,13 +80,12 @@ DEF   IPA_ETH_API_VER  ok  version of the in-kernel ipa_eth offload API (6.12: 1
 # ---- display: the vendor composer speaks the lahaina display UAPI.
 # techpack/display/msm/sde/sde_uapi_lahaina.[ch] (CONFIG_DRM_SDE_LAHAINA_UAPI)
 # takes the lahaina-sized blobs and pins their offsets with static_assert.
-SIZE  struct drm_msm_igc_lut|struct drm_msm_pgc_lut|struct drm_msm_sixzone|struct drm_msm_dither|struct drm_msm_rc_mask_cfg  ok  translated: sde_uapi_lahaina.c takes the lahaina blob (0xc18, 0x1808, 0xc20, 0x60, 0x5558 bytes = the 5.4 sizes) and zero-fills the fields added since
+SIZE  struct drm_msm_igc_lut|struct drm_msm_pgc_lut|struct drm_msm_sixzone|struct drm_msm_dither  ok  translated: sde_uapi_lahaina.c takes the lahaina blob (0xc18, 0x1808, 0xc20, 0x60 bytes = the 5.4 sizes) and zero-fills the fields added since
 SIZE  struct sde_drm_scaler_v2|struct sde_drm_roi_v1  ok  translated: sde_uapi_copy_scaler_v2/roi_v1 copy the lahaina length (0x1a8 / 0x24 = the 5.4 sizes)
 *     struct drm_msm_ltm_stats_data|struct drm_msm_ltm_stats_data.*|LTM_BLOCK_SIZE  ok  translated: with CONFIG_DRM_SDE_LAHAINA_UAPI the LTM stats tail is written with init_h[2] (sde_uapi_lahaina.h, 0x45c0 = the 5.4 size)
 *     SDE_MAX_DS_COUNT|struct sde_drm_dest_scaler_cfg|struct sde_drm_dest_scaler_data|struct sde_drm_dest_scaler_data.*  ok  no destination scaler on yupik (no qcom,sde-dest-scaler-* in the stock or 6.12 device tree), the property is never created
 SIZE  struct drm_msm_dem_cfg|struct drm_msm_spr_init_cfg  ok  no demura or SPR block on yupik (stock and 6.12 device trees), the properties are never created
 *     DRM_IOCTL_MSM_GEM_SUBMIT|DRM_IOCTL_MSM_GET_PARAM|struct drm_msm_gem_submit|struct drm_msm_param|struct drm_msm_wait_fence.*|MSM_BO_FLAGS|MSM_PREP_FLAGS|MSM_SUBMIT_FLAGS|MSM_SUBMIT_BO_FLAGS  ok  freedreno (Adreno over DRM) part of msm_drm.h: neither the 5.4 nor the 6.12 SDE driver registers these ioctls (msm_drv.c), the GPU is driven through kgsl
-*     SDE_PIX_FMT_*|V4L2_CID_SDE_ROTATOR_*|VIDIOC_?_SDE_ROTATOR_*|struct msm_sde_rotator_*  ok  v4l2 SDE rotator (msm_sde_rotator.h): yupik has no offline rotator node in the stock device tree, the composer rotates inline
 
 # ---- camera
 *     OPE_MAX_STRIPES|struct ope_*  ok  OPE (offline processing engine) is not on yupik: yupikcameraconf.h has no CONFIG_SPECTRA_OPE
@@ -95,11 +94,10 @@ SIZE  struct cam_flash_query_cap_info  ok  flash_type appended (28 -> 32); cam_f
 # ---- audio
 *     IOCTL_GET_AVTIMER_TICK|MAJOR_NUM  ok  /dev/avtimer: the stock 5.4 kernel does not build it either (no avtimer in the stock q6_dlkm.ko)
 
-# ---- compress offload (QC extensions now in techpack/audio/asoc/compress_ext.h)
+# ---- compress offload
 DEF   SND_AUDIOCODEC_MAX  ok  upstream max (16) in 6.12; the compress core takes the QC ids up to 0x100B for taoyao (sound/core/compress_offload.c snd_compress_check_input)
 DEF   SNDRV_COMPRESS_VERSION  ok  protocol version 0.2.2 -> 0.3.0 (upstream); tinycompress does not compare it
-*     struct snd_codec.reserved|struct snd_codec_desc.reserved  ok  upstream carved new members out of reserved[], the struct sizes (and SET_PARAMS / GET_CODEC_CAPS numbers) are the same; a 5.4 HAL leaves them 0
-*     struct snd_compr_audio_info|struct snd_compr_audio_info.*  ok  not used by the 5.4 drivers either (no reference in taoyao-stock techpack/audio)
+*     struct snd_codec_desc.reserved  ok  upstream carved new members out of reserved[], the struct size (and GET_CODEC_CAPS number) is the same; a 5.4 HAL leaves them 0
 *     SNDRV_COMPRESS_LEGACY_LATENCY_MODE|SNDRV_COMPRESS_LOW_LATENCY_MODE  ok  values of SNDRV_COMPRESS_LATENCY_MODE that only the 5.4 transcode-loopback (HDMI/DP) driver read
 *     SND_AUDIOCODEC_*PASS_THROUGH|SND_AUDIOCODEC_DTS_LBR|SND_AUDIOCODEC_DTS_TRANSCODE_LOOPBACK|SNDRV_COMPRESS_RENDER_MODE_TTP  ok  HDMI/DP passthrough, DTS transcode and TTP rendering: no such output on taoyao
 

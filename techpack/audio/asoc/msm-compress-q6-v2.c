@@ -67,8 +67,13 @@
 
 #if MSM_COMPR_5_4_HAL_ABI
 /* 5.4 snd_codec.reserved[0] (compr_passthr) and reserved[1] (flags) */
+#ifdef CONFIG_MACH_XIAOMI_TAOYAO
+#define MSM_COMPR_CODEC_PASSTHR(codec)	((codec).reserved[0])
+#define MSM_COMPR_CODEC_FLAGS(codec)	((codec).reserved[1])
+#else
 #define MSM_COMPR_CODEC_PASSTHR(codec)	((codec).pcm_format)
 #define MSM_COMPR_CODEC_FLAGS(codec)	((codec).reserved[0])
+#endif
 static int msm_compr_set_next_track_param(struct snd_compr_stream *cstream,
 				union snd_codec_options *codec_options);
 #else
