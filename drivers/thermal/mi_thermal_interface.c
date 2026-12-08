@@ -76,7 +76,7 @@ static LIST_HEAD(cpufreq_dev_list);
 static DEFINE_MUTEX(cpufreq_list_lock);
 static DEFINE_PER_CPU(struct freq_qos_request, qos_req);
 
-static unsigned int cap_margin = 3;
+static unsigned int cap_margin = 1;
 module_param(cap_margin, uint, 0644);
 
 static int cpufreq_set_level(struct cpufreq_device *cdev, unsigned long state)
@@ -106,18 +106,19 @@ static void cpu_limits_set_level(unsigned int cpu, unsigned int max_freq)
 	list_for_each_entry(cpufreq_dev, &cpufreq_dev_list, node) {
 		if (cpufreq_dev->id == cpu ||
 		    cpumask_test_cpu(cpu, &cpufreq_dev->related_cpus)) {
+			unsigned int light_max = cpufreq_dev->max_level / 3;
+			unsigned int margin = READ_ONCE(cap_margin);
+
 			for (level = 0; level <= cpufreq_dev->max_level; level++) {
 				if (max_freq >= cpufreq_dev->freq_table[level].frequency) {
-					level = level > cap_margin ? level - cap_margin : 0;
+					if (level > 0 && level <= light_max && margin)
+						level = level > margin ? level - margin : 0;
 					cpufreq_set_level(cpufreq_dev, level);
 					break;
 				}
 			}
-			if (level > cpufreq_dev->max_level) {
-				level = cpufreq_dev->max_level > cap_margin ?
-					cpufreq_dev->max_level - cap_margin : 0;
-				cpufreq_set_level(cpufreq_dev, level);
-			}
+			if (level > cpufreq_dev->max_level)
+				cpufreq_set_level(cpufreq_dev, cpufreq_dev->max_level);
 			break;
 		}
 	}
@@ -718,22 +719,32 @@ static void mi_thermal_panel_register(struct work_struct *work)
 {
 	struct device_node *node;
 	struct drm_panel *panel = ERR_PTR(-ENODEV);
+	bool defer = false;
 	int i, count;
 
 	count = of_count_phandle_with_args(panel_np, "qcom,display-panels", NULL);
 	for (i = 0; i < count; i++) {
+		struct drm_panel *cand;
+
 		node = of_parse_phandle(panel_np, "qcom,display-panels", i);
-		panel = of_drm_find_panel(node);
+		if (!node)
+			continue;
+		cand = of_drm_find_panel(node);
 		of_node_put(node);
-		if (!IS_ERR(panel))
+		if (!IS_ERR(cand)) {
+			panel = cand;
 			break;
+		}
+		if (PTR_ERR(cand) == -EPROBE_DEFER)
+			defer = true;
 	}
 
 	if (IS_ERR(panel)) {
-		if (PTR_ERR(panel) == -EPROBE_DEFER && panel_retries-- > 0)
+		if (defer && panel_retries-- > 0)
 			schedule_delayed_work(&panel_dw, 5 * HZ);
 		else
-			pr_err("%s: no active panel: %ld\n", __func__, PTR_ERR(panel));
+			pr_err("%s: no active panel: %ld\n", __func__,
+			       defer ? -EPROBE_DEFER : PTR_ERR(panel));
 		return;
 	}
 

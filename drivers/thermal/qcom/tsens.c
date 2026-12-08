@@ -1278,11 +1278,17 @@ err_put_device:
  */
 static int tsens_get_cold_status(struct thermal_zone_device *tz, int *cold_status)
 {
-	struct tsens_sensor *s = tz->devdata;
+	struct tsens_sensor *s = thermal_zone_device_priv(tz);
 	struct tsens_priv *priv = s->priv;
+	bool status = false;
+	int ret;
 
-	if (priv->ops->get_cold_status)
-		return priv->ops->get_cold_status(s, (bool *)cold_status);
+	if (priv->ops->get_cold_status) {
+		ret = priv->ops->get_cold_status(s, &status);
+		if (!ret)
+			*cold_status = status;
+		return ret;
+	}
 
 	return -EOPNOTSUPP;
 }

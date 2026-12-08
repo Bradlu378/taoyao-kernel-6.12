@@ -291,14 +291,21 @@ static int cc_init(struct device *dev, struct device_node *np, int *cpus)
 					dev, np,
 					cc_cdev->cdev_name, cc_cdev,
 					&cc_cooling_ops);
+	if (IS_ERR(cc_cdev->cdev)) {
+		ret = PTR_ERR(cc_cdev->cdev);
+		cc_cdev->cdev = NULL;
+		goto cc_err_exit;
+	}
 	list_add(&cc_cdev->node, &cc_cdev_list);
 	mutex_unlock(&cc_list_lock);
 
 	return 0;
 cc_err_exit:
 	mutex_unlock(&cc_list_lock);
-	for (idx = 0; idx < CPU_MAP_CT; idx++)
-		freq_qos_remove_request(&cc_cdev->cc_qos_req[idx]);
+	for (idx = 0; idx < CPU_MAP_CT; idx++) {
+		if (freq_qos_request_active(&cc_cdev->cc_qos_req[idx]))
+			freq_qos_remove_request(&cc_cdev->cc_qos_req[idx]);
+	}
 	kfree(cc_cdev->map_freq);
 	kfree(cc_cdev);
 
@@ -309,7 +316,9 @@ static int cc_init_single_cluster(struct device *dev, struct device_node *np, in
 {
 	struct cc_limits_data *cc_cdev;
 	struct cpufreq_policy *policy;
+	struct cpufreq_frequency_table *pos;
 	struct limits_freq_map *freq_map = NULL;
+	unsigned int prev_max = UINT_MAX;
 	int freq_count = 0, ret = 0, i;
 
 	policy = cpufreq_cpu_get(cpu);
@@ -328,23 +337,26 @@ static int cc_init_single_cluster(struct device *dev, struct device_node *np, in
 	if (!freq_count) {
 		pr_err("CPU%d freq table not found or has no valid entries\n",
 			cpu);
+		ret = -EINVAL;
 		goto cc_err_exit;
 	}
 
 	freq_map = kcalloc(freq_count, sizeof(*freq_map), GFP_KERNEL);
 	if (!freq_map) {
-		cpufreq_cpu_put(policy);
-		kfree(cc_cdev);
-		return -ENOMEM;
+		ret = -ENOMEM;
+		goto cc_err_exit;
 	}
 
 	for (i = 0; i < freq_count; i++) {
-		if (policy->freq_table_sorted == CPUFREQ_TABLE_SORTED_ASCENDING)
-			freq_map[i].frequency[0] =
-				policy->freq_table[freq_count - i - 1].frequency;
-		else
-			freq_map[i].frequency[0] =
-				policy->freq_table[i].frequency;
+		unsigned int next_max = 0;
+
+		cpufreq_for_each_valid_entry(pos, policy->freq_table) {
+			if (pos->frequency < prev_max &&
+			    pos->frequency > next_max)
+				next_max = pos->frequency;
+		}
+		freq_map[i].frequency[0] = next_max;
+		prev_max = next_max;
 	}
 
 	cc_cdev->thermal_state = 0;
@@ -356,38 +368,46 @@ static int cc_init_single_cluster(struct device *dev, struct device_node *np, in
 	ret = freq_qos_add_request(&policy->constraints,
 			   &cc_cdev->cc_qos_req[0], FREQ_QOS_MAX,
 			   cc_cdev->map_freq[0].frequency[0]);
-
+	cpufreq_cpu_put(policy);
+	policy = NULL;
 
 	if (ret < 0) {
 		pr_err("CPU%d Failed to add freq constraint (%d)\n",
 				cc_cdev->cpu_map[0], ret);
-		goto rem_qos_req;
+		goto cc_err_exit;
 	}
 
-	cpufreq_cpu_put(policy);
 	scnprintf(cc_cdev->cdev_name, THERMAL_NAME_LENGTH, "%s", np->name);
 	cc_cdev->cdev = devm_thermal_of_cooling_device_register(
 					dev, np,
 					cc_cdev->cdev_name, cc_cdev,
 					&cc_cooling_ops);
 
-	if (IS_ERR(cc_cdev->cdev))
-		return PTR_ERR(cc_cdev->cdev);
+	if (IS_ERR(cc_cdev->cdev)) {
+		ret = PTR_ERR(cc_cdev->cdev);
+		cc_cdev->cdev = NULL;
+		goto rem_qos_req;
+	}
 
+	mutex_lock(&cc_list_lock);
 	list_add(&cc_cdev->node, &cc_cdev_list);
+	mutex_unlock(&cc_list_lock);
 
 	return 0;
 
 rem_qos_req:
-	freq_qos_remove_request(&cc_cdev->cc_qos_req[0]);
+	if (freq_qos_request_active(&cc_cdev->cc_qos_req[0]))
+		freq_qos_remove_request(&cc_cdev->cc_qos_req[0]);
 cc_err_exit:
 	if (policy)
 		cpufreq_cpu_put(policy);
-	kfree(cc_cdev->map_freq);
+	kfree(freq_map);
 	kfree(cc_cdev);
 
 	return ret;
 }
+
+static void cc_cooling_remove(struct platform_device *pdev);
 
 static int cc_cooling_probe(struct platform_device *pdev)
 {
@@ -452,6 +472,7 @@ static int cc_cooling_probe(struct platform_device *pdev)
 		if (count == 0) {
 			of_node_put(subsys_np);
 			dev_err(dev, "No cluster available\n");
+			cc_cooling_remove(pdev);
 			return -EINVAL;
 		}
 
@@ -459,6 +480,11 @@ static int cc_cooling_probe(struct platform_device *pdev)
 			ret = cc_init(dev, subsys_np, cpu_map);
 		else
 			ret = cc_init_single_cluster(dev, subsys_np, cpu_map[0]);
+		if (ret) {
+			of_node_put(subsys_np);
+			cc_cooling_remove(pdev);
+			return ret;
+		}
 	}
 
 	return ret;

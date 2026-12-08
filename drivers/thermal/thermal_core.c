@@ -1853,10 +1853,11 @@ static int thermal_pm_notify(struct notifier_block *nb,
 		thermal_pm_suspended = false;
 
 		list_for_each_entry(tz, &thermal_tz_list, node) {
-
-			trace_android_vh_thermal_pm_notify_suspend(tz, &irq_wakeable);
-			if (irq_wakeable)
-				continue;
+			if (!(READ_ONCE(tz->state) & TZ_STATE_FLAG_SUSPENDED)) {
+				trace_android_vh_thermal_pm_notify_suspend(tz, &irq_wakeable);
+				if (irq_wakeable)
+					continue;
+			}
 
 			thermal_zone_pm_complete(tz);
 		}

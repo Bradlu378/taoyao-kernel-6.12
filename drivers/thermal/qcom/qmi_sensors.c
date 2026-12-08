@@ -15,6 +15,7 @@
 #include <linux/soc/qcom/qmi.h>
 #include <linux/net.h>
 #include <linux/kernel.h>
+#include <linux/ktime.h>
 #include <linux/suspend.h>
 
 #include "thermal_sensor_service_v01.h"
@@ -34,6 +35,8 @@ struct qmi_sensor {
 	struct device			*dev;
 	char				qmi_name[QMI_CLIENT_NAME_LENGTH];
 	bool                            connection_active;
+	bool				has_reading;
+	ktime_t				last_req_ts;
 	struct list_head		ts_node;
 	struct thermal_zone_device	*tz_dev;
 	int32_t				last_reading;
@@ -62,23 +65,26 @@ static int32_t encode_qmi(int32_t val)
 	uint32_t shift = 0, local_val = 0;
 	unsigned long temp_val = 0;
 
-	if (val == INT_MAX || val == INT_MIN)
+	if (val >= INT_MAX || val <= -INT_MAX)
 		return 0;
 
 	val = val / 1000;
 	if (!val)
 		return 0;
 	if (val < 0) {
-		temp_val = (unsigned long)(-val);
+		temp_val = (unsigned long)(-(long)val);
 		local_val |= BIT(QMI_FL_SIGN_BIT);
 	} else {
 		temp_val = (unsigned long)val;
 	}
 	shift = find_last_bit(&temp_val, sizeof(temp_val) * 8);
 	local_val |= ((shift + 127) << QMI_MANTISSA_MSB);
-	temp_val &= ~(1 << shift);
+	temp_val &= ~(1UL << shift);
 
-	local_val |= temp_val << (QMI_MANTISSA_MSB - shift);
+	if (shift <= QMI_MANTISSA_MSB)
+		local_val |= (uint32_t)(temp_val << (QMI_MANTISSA_MSB - shift));
+	else
+		local_val |= (uint32_t)(temp_val >> (shift - QMI_MANTISSA_MSB));
 	pr_debug("inp:%d shift:%d out:%x temp_val:%lx\n",
 			val, shift, local_val, temp_val);
 
@@ -87,21 +93,27 @@ static int32_t encode_qmi(int32_t val)
 
 static int32_t decode_qmi(int32_t float32)
 {
+	u32 raw = (u32)float32;
 	int fraction, shift, mantissa, sign, exp, zeropre;
 
-	mantissa = float32 & GENMASK(22, 0);
-	sign = (float32 & BIT(31)) ? -1 : 1;
-	exp = (float32 & ~BIT(31)) >> 23;
+	mantissa = raw & GENMASK(22, 0);
+	sign = (raw & BIT(31)) ? -1 : 1;
+	exp = (int)((raw & GENMASK(30, 23)) >> 23);
 
-	if (!exp && !mantissa)
+	if ((!exp && !mantissa) || exp == 0xff)
 		return 0;
 
 	exp -= 127;
 	if (exp < 0) {
+		if (exp < -30)
+			return 0;
 		exp = -exp;
 		zeropre = (((BIT(23) + mantissa) * 100) >> 23) >> exp;
 		return zeropre >= 50 ? sign : 0;
 	}
+
+	if (exp >= 20)
+		return sign * 1000000;
 
 	shift = 23 - exp;
 	float32 = BIT(exp) + (mantissa >> shift);
@@ -156,17 +168,18 @@ static void qmi_ts_update_temperature(struct qmi_ts_instance *ts,
 			QMI_TS_SENSOR_ID_LENGTH_MAX_V01)))
 			continue;
 
-		qmi_sens->last_reading =
-			decode_qmi(ind_msg->temp) * 1000;
+		WRITE_ONCE(qmi_sens->last_reading,
+			   decode_qmi(ind_msg->temp) * 1000);
+		WRITE_ONCE(qmi_sens->has_reading, true);
 		pr_debug("sensor:%s temperature:%d\n",
 				qmi_sens->qmi_name, qmi_sens->last_reading);
 		if (!qmi_sens->tz_dev)
 			return;
 		if (notify &&
-			((qmi_sens->high_thresh != INT_MAX &&
-			qmi_sens->last_reading >= qmi_sens->high_thresh) ||
-			(qmi_sens->low_thresh != INT_MIN &&
-			 qmi_sens->last_reading <= qmi_sens->low_thresh))) {
+			((qmi_sens->high_thresh < INT_MAX &&
+			  qmi_sens->last_reading >= qmi_sens->high_thresh) ||
+			 (qmi_sens->low_thresh > -INT_MAX &&
+			  qmi_sens->last_reading <= qmi_sens->low_thresh))) {
 			pr_debug("Sensor:%s Notify. temp:%d\n",
 					ind_msg->sensor_id.sensor_id,
 					qmi_sens->last_reading);
@@ -177,8 +190,8 @@ static void qmi_ts_update_temperature(struct qmi_ts_instance *ts,
 	}
 }
 
-void qmi_ts_ind_cb(struct qmi_handle *qmi, struct sockaddr_qrtr *sq,
-				   struct qmi_txn *txn, const void *decoded)
+static void qmi_ts_ind_cb(struct qmi_handle *qmi, struct sockaddr_qrtr *sq,
+			  struct qmi_txn *txn, const void *decoded)
 {
 	const struct ts_temp_report_ind_msg_v01 *ind_msg = decoded;
 	uint8_t notify = 0;
@@ -221,11 +234,11 @@ static int qmi_ts_request(struct qmi_sensor *qmi_sens,
 	} else {
 		req.seq_num_valid = false;
 		req.temp_threshold_high_valid =
-			qmi_sens->high_thresh != INT_MAX;
+			qmi_sens->high_thresh < INT_MAX;
 		req.temp_threshold_high =
 			encode_qmi(qmi_sens->high_thresh);
 		req.temp_threshold_low_valid =
-			qmi_sens->low_thresh != INT_MIN;
+			qmi_sens->low_thresh > -INT_MAX;
 		req.temp_threshold_low =
 			encode_qmi(qmi_sens->low_thresh);
 
@@ -280,10 +293,19 @@ qmi_send_exit:
 static int qmi_sensor_read(struct thermal_zone_device *tz, int *temp)
 {
 	struct qmi_sensor *qmi_sens = (struct qmi_sensor *)tz->devdata;
+	bool trips_armed = qmi_sens->high_thresh < INT_MAX ||
+			   qmi_sens->low_thresh > -INT_MAX;
 
-	if (qmi_sens->connection_active && !atomic_read(&in_suspend))
-		qmi_ts_request(qmi_sens, true);
-	*temp = qmi_sens->last_reading;
+	if (qmi_sens->connection_active && !atomic_read(&in_suspend) &&
+	    (!READ_ONCE(qmi_sens->has_reading) || !trips_armed)) {
+		ktime_t now = ktime_get();
+
+		if (ktime_ms_delta(now, READ_ONCE(qmi_sens->last_req_ts)) >= 1000) {
+			WRITE_ONCE(qmi_sens->last_req_ts, now);
+			qmi_ts_request(qmi_sens, true);
+		}
+	}
+	*temp = READ_ONCE(qmi_sens->last_reading);
 
 	return 0;
 }
@@ -479,7 +501,7 @@ static void thermal_qmi_net_reset(struct qmi_handle *qmi)
 		ret = qmi_ts_request(qmi_sens, false);
 		if (ret)
 			pr_err("Sensor:%s set high trip:%d low trip:%d err%d\n",
-				qmi_sens->tz_dev->type,
+				qmi_sens->qmi_name,
 				qmi_sens->high_thresh,
 				qmi_sens->low_thresh,
 				ret);
@@ -567,8 +589,10 @@ static int of_get_qmi_ts_platform_data(struct device *dev)
 		return -ENOMEM;
 
 	for_each_available_child_of_node(np, subsys_np) {
-		if (idx >= subsys_cnt)
+		if (idx >= subsys_cnt) {
+			of_node_put(subsys_np);
 			break;
+		}
 
 		ret = of_property_read_u32(subsys_np, "qcom,instance-id",
 					&ts[idx].inst_id);
@@ -593,7 +617,7 @@ static int of_get_qmi_ts_platform_data(struct device *dev)
 		}
 
 		for (sens_idx = 0; sens_idx < sens_name_max; sens_idx++) {
-			const char *qmi_name;
+			const char *qmi_name = NULL;
 
 			qmi_sens = devm_kzalloc(dev, sizeof(*qmi_sens),
 							GFP_KERNEL);
@@ -602,9 +626,13 @@ static int of_get_qmi_ts_platform_data(struct device *dev)
 				goto data_fetch_err;
 			}
 
-			of_property_read_string_index(subsys_np,
+			ret = of_property_read_string_index(subsys_np,
 					"qcom,qmi-sensor-names", sens_idx,
 					&qmi_name);
+			if (ret || !qmi_name) {
+				ret = ret ? ret : -EINVAL;
+				goto data_fetch_err;
+			}
 			strscpy(qmi_sens->qmi_name, qmi_name,
 						QMI_CLIENT_NAME_LENGTH);
 			/* Check for supported qmi sensors */
@@ -626,7 +654,7 @@ static int of_get_qmi_ts_platform_data(struct device *dev)
 			qmi_sens->dev = dev;
 			qmi_sens->last_reading = 0;
 			qmi_sens->high_thresh = INT_MAX;
-			qmi_sens->low_thresh = INT_MIN;
+			qmi_sens->low_thresh = -INT_MAX;
 			INIT_WORK(&qmi_sens->therm_notify_work,
 					qmi_ts_thresh_notify);
 			list_add(&qmi_sens->ts_node, &ts[idx].ts_sensor_list);
@@ -634,7 +662,7 @@ static int of_get_qmi_ts_platform_data(struct device *dev)
 		idx++;
 	}
 	ts_instances = ts;
-	ts_inst_cnt = subsys_cnt;
+	ts_inst_cnt = idx;
 
 	return 0;
 data_fetch_err:
@@ -651,7 +679,7 @@ static int qmi_sens_device_probe(struct platform_device *pdev)
 
 	ret = of_get_qmi_ts_platform_data(dev);
 	if (ret)
-		goto probe_err;
+		return ret;
 
 	if (!ts_instances || !ts_inst_cnt) {
 		dev_err(dev, "Empty ts instances\n");
@@ -661,6 +689,7 @@ static int qmi_sens_device_probe(struct platform_device *pdev)
 	for (; idx < ts_inst_cnt; idx++) {
 		ts = &ts_instances[idx];
 		if (list_empty(&ts->ts_sensor_list)) {
+			ts_inst_cnt = idx;
 			ret = -ENODEV;
 			goto probe_err;
 		}
@@ -682,6 +711,7 @@ static int qmi_sens_device_probe(struct platform_device *pdev)
 		if (ret < 0) {
 			dev_err(dev, "QMI register failed for 0x%x, ret:%d\n",
 				ts->inst_id, ret);
+			ts_inst_cnt = idx + 1;
 			ret = -EPROBE_DEFER;
 			goto probe_err;
 		}
@@ -697,8 +727,8 @@ probe_err:
 
 static void qmi_sens_device_remove(struct platform_device *pdev)
 {
-	qmi_ts_cleanup();
 	unregister_pm_notifier(&qmi_sensor_pm_nb);
+	qmi_ts_cleanup();
 }
 
 static const struct of_device_id qmi_sens_device_match[] = {

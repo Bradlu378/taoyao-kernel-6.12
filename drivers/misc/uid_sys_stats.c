@@ -511,17 +511,20 @@ static ssize_t uid_procstat_write(struct file *file,
 	if (state != UID_STATE_BACKGROUND && state != UID_STATE_FOREGROUND)
 		return -EINVAL;
 
+	mutex_lock(&uid_show_lock);
 	collect_io_stats_uid(uid, &io);
 
 	lock_uid(uid);
 	uid_entry = find_or_register_uid(uid);
 	if (!uid_entry) {
 		unlock_uid(uid);
+		mutex_unlock(&uid_show_lock);
 		return -EINVAL;
 	}
 
 	if (uid_entry->state == state) {
 		unlock_uid(uid);
+		mutex_unlock(&uid_show_lock);
 		return count;
 	}
 
@@ -530,6 +533,7 @@ static ssize_t uid_procstat_write(struct file *file,
 		&uid_entry->io[UID_STATE_DEAD_TASKS]);
 	uid_entry->state = state;
 	unlock_uid(uid);
+	mutex_unlock(&uid_show_lock);
 
 	return count;
 }

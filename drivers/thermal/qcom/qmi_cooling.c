@@ -35,6 +35,7 @@ struct qmi_cooling_device {
 struct qmi_tmd_instance {
 	struct device			*dev;
 	struct qmi_handle		handle;
+	bool				handle_init;
 	struct mutex			mutex;
 	uint32_t			inst_id;
 	struct list_head		tmd_cdev_list;
@@ -435,21 +436,38 @@ static void qmi_tmd_cleanup(void)
 	struct qmi_tmd_instance *tmd = tmd_instances;
 	struct qmi_cooling_device *qmi_cdev, *c_next;
 
+	if (!tmd) {
+		tmd_inst_cnt = 0;
+		return;
+	}
+
 	for (; idx < tmd_inst_cnt; idx++) {
+		if (tmd[idx].handle_init) {
+			qmi_handle_release(&tmd[idx].handle);
+			tmd[idx].handle_init = false;
+		}
+		cancel_work_sync(&tmd[idx].svc_arrive_work);
+
 		mutex_lock(&tmd[idx].mutex);
 		list_for_each_entry_safe(qmi_cdev, c_next,
 				&tmd[idx].tmd_cdev_list, qmi_node) {
+			struct thermal_cooling_device *cdev = qmi_cdev->cdev;
+
 			qmi_cdev->connection_active = false;
-			if (qmi_cdev->cdev)
-				thermal_cooling_device_unregister(
-					qmi_cdev->cdev);
-
+			qmi_cdev->cdev = NULL;
 			list_del(&qmi_cdev->qmi_node);
+			of_node_put(qmi_cdev->np);
+			qmi_cdev->np = NULL;
+			if (cdev) {
+				mutex_unlock(&tmd[idx].mutex);
+				thermal_cooling_device_unregister(cdev);
+				mutex_lock(&tmd[idx].mutex);
+			}
 		}
-		qmi_handle_release(&tmd[idx].handle);
-
 		mutex_unlock(&tmd[idx].mutex);
 	}
+	tmd_instances = NULL;
+	tmd_inst_cnt = 0;
 }
 
 static int of_get_qmi_tmd_platform_data(struct device *dev)
@@ -510,6 +528,7 @@ static int of_get_qmi_tmd_platform_data(struct device *dev)
 			} else {
 				dev_err(dev, "Fail to parse dev name for %s\n",
 					cdev_np->name);
+				of_node_put(cdev_np);
 				break;
 			}
 			/* Check for supported qmi dev*/
@@ -522,6 +541,7 @@ static int of_get_qmi_tmd_platform_data(struct device *dev)
 			if (i >= ARRAY_SIZE(device_clients)) {
 				dev_err(dev, "Not supported dev name for %s\n",
 					cdev_np->name);
+				of_node_put(cdev_np);
 				break;
 			}
 			qmi_cdev->tmd = &tmd[idx];
@@ -569,9 +589,9 @@ static int qmi_device_probe(struct platform_device *pdev)
 		if (ret < 0) {
 			dev_err(dev, "QMI[0x%x] handle init failed. err:%d\n",
 					tmd->inst_id, ret);
-			tmd_inst_cnt = idx;
 			goto probe_err;
 		}
+		tmd->handle_init = true;
 		ret = qmi_add_lookup(&tmd->handle, TMD_SERVICE_ID_V01,
 					TMD_SERVICE_VERS_V01,
 					tmd->inst_id);
