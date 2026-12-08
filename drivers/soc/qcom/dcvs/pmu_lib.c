@@ -76,6 +76,7 @@ struct cpu_data {
 	bool			is_idle;
 	bool			is_hp;
 	bool			is_pc;
+	ktime_t			last_idle_read;
 	struct event_data	events[MAX_PMU_EVS];
 	u32			num_evs;
 	atomic_t		read_cnt;
@@ -587,6 +588,15 @@ static void qcom_pmu_idle_enter_notif(void *unused, int *state,
 	struct qcom_pmu_notif_node *idle_node;
 	int i, cnt = 0;
 	unsigned long flags;
+	ktime_t now;
+
+	if (list_empty_careful(&idle_notif_list))
+		return;
+
+	now = ktime_get();
+	if (*state == 0 &&
+	    ktime_us_delta(now, READ_ONCE(cpu_data->last_idle_read)) < 1000)
+		return;
 
 	spin_lock_irqsave(&cpu_data->read_lock, flags);
 	if (cpu_data->is_idle || cpu_data->is_hp || cpu_data->is_pc) {
@@ -594,6 +604,7 @@ static void qcom_pmu_idle_enter_notif(void *unused, int *state,
 		return;
 	}
 	cpu_data->is_idle = true;
+	WRITE_ONCE(cpu_data->last_idle_read, now);
 	atomic_inc(&cpu_data->read_cnt);
 	spin_unlock_irqrestore(&cpu_data->read_lock, flags);
 	for (i = 0; i < cpu_data->num_evs; i++) {

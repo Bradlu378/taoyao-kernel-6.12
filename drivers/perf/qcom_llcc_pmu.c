@@ -50,9 +50,10 @@ struct llcc_pmu {
 
 static u64 llcc_stats[NUM_COUNTERS];
 static unsigned int users;
+static u32 mon_cfg_shadow;
 static raw_spinlock_t counter_lock;
-static raw_spinlock_t users_lock;
 static ktime_t last_read;
+static DEFINE_PER_CPU(ktime_t, last_read_cpu);
 static DEFINE_PER_CPU(unsigned int, users_alive);
 static struct llcc_pmu *llccpmu;
 
@@ -82,9 +83,8 @@ static void mon_disable(int cpu)
 		writel_relaxed(DISABLE, MON_CFG(llccpmu));
 		break;
 	case LLCC_PMU_VER2:
-		reg = readl_relaxed(MON_CFG(llccpmu));
-		reg &= ~(ENABLE << cpu);
-		writel_relaxed(reg, MON_CFG(llccpmu));
+		mon_cfg_shadow &= ~(ENABLE << cpu);
+		writel_relaxed(mon_cfg_shadow, MON_CFG(llccpmu));
 		break;
 	case LLCC_PMU_VER3:
 		reg = readl_relaxed(MON_CFG_V3(llccpmu, cpu));
@@ -111,10 +111,8 @@ static void mon_clear(int cpu)
 		break;
 	case LLCC_PMU_VER2:
 		clear_bit = CLEAR_POS_V2 + cpu;
-		reg = readl_relaxed(MON_CFG(llccpmu));
-		reg |= (ENABLE << clear_bit);
-		writel_relaxed(reg, MON_CFG(llccpmu));
-		reg &= ~(ENABLE << clear_bit);
+		reg = mon_cfg_shadow & ~(ENABLE << cpu);
+		writel_relaxed(reg | (ENABLE << clear_bit), MON_CFG(llccpmu));
 		writel_relaxed(reg, MON_CFG(llccpmu));
 		break;
 	case LLCC_PMU_VER3:
@@ -143,9 +141,8 @@ static void mon_enable(int cpu)
 		writel_relaxed(ENABLE, MON_CFG(llccpmu));
 		break;
 	case LLCC_PMU_VER2:
-		reg = readl_relaxed(MON_CFG(llccpmu));
-		reg |= (ENABLE << cpu);
-		writel_relaxed(reg, MON_CFG(llccpmu));
+		mon_cfg_shadow |= (ENABLE << cpu);
+		writel_relaxed(mon_cfg_shadow, MON_CFG(llccpmu));
 		break;
 	case LLCC_PMU_VER3:
 		reg = readl_relaxed(MON_CFG_V3(llccpmu, cpu));
@@ -190,29 +187,55 @@ static void qcom_llcc_event_read(struct perf_event *event)
 {
 	int i = 0, cpu = event->cpu;
 	unsigned long raw, irq_flags;
-	ktime_t cur;
+	ktime_t cur = ktime_get();
+
+	if (llccpmu->ver != LLCC_PMU_VER1 &&
+	    ktime_us_delta(cur, READ_ONCE(per_cpu(last_read_cpu, cpu))) < 1000) {
+		if (!(event->hw.state & PERF_HES_STOPPED))
+			local64_set(&event->count, READ_ONCE(llcc_stats[cpu]));
+		return;
+	}
 
 	raw_spin_lock_irqsave(&counter_lock, irq_flags);
 	if (llccpmu->ver == LLCC_PMU_VER1) {
-		cur = ktime_get();
 		if (ktime_ms_delta(cur, last_read) > 1) {
 			mon_disable(cpu);
 			for (i = 0; i < NUM_COUNTERS; i++) {
 				raw = read_cnt(i);
 				raw &= VALUE_MASK;
-				llcc_stats[i] += (u64) raw << SCALING_FACTOR;
+				WRITE_ONCE(llcc_stats[i],
+					   llcc_stats[i] + ((u64)raw << SCALING_FACTOR));
 			}
 			last_read = cur;
 			mon_clear(cpu);
 			mon_enable(cpu);
 		}
-	} else {
-		mon_disable(cpu);
-		raw = read_cnt(cpu);
-		raw &= VALUE_MASK;
-		llcc_stats[cpu] += (u64) raw << SCALING_FACTOR;
-		mon_clear(cpu);
-		mon_enable(cpu);
+	} else if (ktime_us_delta(cur, per_cpu(last_read_cpu, cpu)) >= 1000) {
+		WRITE_ONCE(per_cpu(last_read_cpu, cpu), cur);
+		raw = read_cnt(cpu) & VALUE_MASK;
+		if (raw) {
+			u32 pcpu = phys_cpu[cpu];
+
+			if (llccpmu->ver == LLCC_PMU_VER2) {
+				u32 disabled = mon_cfg_shadow & ~(ENABLE << pcpu);
+
+				writel_relaxed(disabled, MON_CFG(llccpmu));
+				raw = read_cnt(cpu) & VALUE_MASK;
+				WRITE_ONCE(llcc_stats[cpu],
+					   llcc_stats[cpu] + ((u64)raw << SCALING_FACTOR));
+				writel_relaxed(disabled | (ENABLE << (CLEAR_POS_V2 + pcpu)),
+					       MON_CFG(llccpmu));
+				writel_relaxed(mon_cfg_shadow, MON_CFG(llccpmu));
+			} else {
+				mon_disable(cpu);
+				raw = read_cnt(cpu) & VALUE_MASK;
+				WRITE_ONCE(llcc_stats[cpu],
+					   llcc_stats[cpu] + ((u64)raw << SCALING_FACTOR));
+				mon_clear(cpu);
+				if (per_cpu(users_alive, cpu))
+					mon_enable(cpu);
+			}
+		}
 	}
 
 	if (!(event->hw.state & PERF_HES_STOPPED))
@@ -236,8 +259,9 @@ static void qcom_llcc_event_stop(struct perf_event *event, int flags)
 static int qcom_llcc_event_add(struct perf_event *event, int flags)
 {
 	unsigned int cpu_users;
+	unsigned long irq_flags;
 
-	raw_spin_lock(&users_lock);
+	raw_spin_lock_irqsave(&counter_lock, irq_flags);
 
 	if (llccpmu->ver == LLCC_PMU_VER1) {
 		if (!users)
@@ -251,7 +275,7 @@ static int qcom_llcc_event_add(struct perf_event *event, int flags)
 		per_cpu(users_alive, event->cpu) = cpu_users;
 	}
 
-	raw_spin_unlock(&users_lock);
+	raw_spin_unlock_irqrestore(&counter_lock, irq_flags);
 
 	event->hw.state = PERF_HES_STOPPED | PERF_HES_UPTODATE;
 
@@ -264,8 +288,9 @@ static int qcom_llcc_event_add(struct perf_event *event, int flags)
 static void qcom_llcc_event_del(struct perf_event *event, int flags)
 {
 	unsigned int cpu_users;
+	unsigned long irq_flags;
 
-	raw_spin_lock(&users_lock);
+	raw_spin_lock_irqsave(&counter_lock, irq_flags);
 
 	if (llccpmu->ver == LLCC_PMU_VER1) {
 		users--;
@@ -279,7 +304,7 @@ static void qcom_llcc_event_del(struct perf_event *event, int flags)
 		per_cpu(users_alive, event->cpu) = cpu_users;
 	}
 
-	raw_spin_unlock(&users_lock);
+	raw_spin_unlock_irqrestore(&counter_lock, irq_flags);
 }
 
 static int qcom_llcc_pmu_probe(struct platform_device *pdev)
@@ -329,7 +354,6 @@ static int qcom_llcc_pmu_probe(struct platform_device *pdev)
 	}
 
 	raw_spin_lock_init(&counter_lock);
-	raw_spin_lock_init(&users_lock);
 
 	ret = perf_pmu_register(&llccpmu->pmu, "llcc-pmu", -1);
 	if (ret < 0)

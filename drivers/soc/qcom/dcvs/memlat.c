@@ -32,6 +32,7 @@
 #include <soc/qcom/pmu_lib.h>
 #include <linux/scmi_protocol.h>
 #include <linux/sched/clock.h>
+#include <linux/soc/qcom/taoyao_perf_compat.h>
 #include <linux/qcom_scmi_vendor.h>
 #include <linux/cpu_phys_log_map.h>
 #include "trace-dcvs.h"
@@ -1992,6 +1993,118 @@ static int memlat_grp_probe(struct platform_device *pdev)
 	return 0;
 }
 
+#if IS_ENABLED(CONFIG_TAOYAO_PERF_COMPAT)
+static int memlat_taoyao_l3_tunable(unsigned int cluster_cpu,
+				    enum taoyao_l3_tunable id,
+				    u32 *val, bool set)
+{
+	struct memlat_group *grp;
+	struct memlat_mon *mon;
+	bool found = false, kick = false;
+	u32 i, clamped;
+
+	if (!memlat_data || !READ_ONCE(memlat_data->inited))
+		return -ENODEV;
+
+	grp = memlat_data->groups[DCVS_L3];
+	if (!grp)
+		return -ENODEV;
+
+	for (i = 0; i < grp->num_inited_mons; i++) {
+		mon = &grp->mons[i];
+		if (!cpumask_test_cpu(cluster_cpu, &mon->cpus))
+			continue;
+
+		mutex_lock(&mon->sysfs_lock);
+		if (!set) {
+			if (!mon->is_compute || !found) {
+				switch (id) {
+				case TAOYAO_L3_MIN_FREQ:
+					*val = mon->min_freq;
+					found = true;
+					break;
+				case TAOYAO_L3_MAX_FREQ:
+					*val = mon->max_freq;
+					found = true;
+					break;
+				case TAOYAO_L3_RATIO_CEIL:
+					if (!mon->is_compute) {
+						*val = mon->ipm_ceil;
+						found = true;
+					}
+					break;
+				case TAOYAO_L3_STALL_FLOOR:
+					if (!mon->is_compute) {
+						*val = mon->be_stall_floor;
+						found = true;
+					}
+					break;
+				default:
+					mutex_unlock(&mon->sysfs_lock);
+					return -EINVAL;
+				}
+			}
+			mutex_unlock(&mon->sysfs_lock);
+			if (found && !mon->is_compute)
+				break;
+			continue;
+		}
+
+		switch (id) {
+		case TAOYAO_L3_MIN_FREQ:
+			clamped = clamp(*val, grp->hw_min_freq, mon->max_freq);
+			if (mon->min_freq != clamped) {
+				mon->min_freq = clamped;
+				kick = true;
+			}
+			*val = clamped;
+			found = true;
+			break;
+		case TAOYAO_L3_MAX_FREQ:
+			clamped = clamp(*val, mon->min_freq, grp->hw_max_freq);
+			if (mon->max_freq != clamped) {
+				mon->max_freq = clamped;
+				kick = true;
+			}
+			*val = clamped;
+			found = true;
+			break;
+		case TAOYAO_L3_RATIO_CEIL:
+			if (!mon->is_compute) {
+				clamped = clamp(*val, 1U, 20000000U);
+				mon->ipm_ceil = clamped;
+				*val = clamped;
+				found = true;
+			}
+			break;
+		case TAOYAO_L3_STALL_FLOOR:
+			if (!mon->is_compute) {
+				clamped = min(*val, 100U);
+				mon->fe_stall_floor = clamped;
+				mon->be_stall_floor = clamped;
+				*val = clamped;
+				found = true;
+			}
+			break;
+		default:
+			mutex_unlock(&mon->sysfs_lock);
+			return -EINVAL;
+		}
+		mutex_unlock(&mon->sysfs_lock);
+	}
+
+	if (kick && memlat_data->sampling_enabled && memlat_data->memlat_wq)
+		queue_work(memlat_data->memlat_wq, &memlat_data->work);
+
+	return found ? 0 : -ENOENT;
+}
+
+static const struct taoyao_l3_memlat_ops memlat_taoyao_l3_ops = {
+	.owner = THIS_MODULE,
+	.tunable = memlat_taoyao_l3_tunable,
+};
+#endif
+
 static int memlat_mon_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -2144,6 +2257,11 @@ unlock_out_init:
 
 unlock_out:
 	mutex_unlock(&memlat_grp->mons_lock);
+#if IS_ENABLED(CONFIG_TAOYAO_PERF_COMPAT)
+	if (!ret && READ_ONCE(memlat_data->inited) &&
+	    memlat_data->groups[DCVS_L3])
+		taoyao_perf_compat_l3_ready(&memlat_taoyao_l3_ops);
+#endif
 	return ret;
 }
 

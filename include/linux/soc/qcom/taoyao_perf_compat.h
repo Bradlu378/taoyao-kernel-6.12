@@ -35,6 +35,14 @@ enum taoyao_bw_tunable {
 	TAOYAO_BW_NR_TUNABLES
 };
 
+enum taoyao_l3_tunable {
+	TAOYAO_L3_MIN_FREQ,
+	TAOYAO_L3_MAX_FREQ,
+	TAOYAO_L3_RATIO_CEIL,
+	TAOYAO_L3_STALL_FLOOR,
+	TAOYAO_L3_NR_TUNABLES
+};
+
 struct taoyao_perf_compat_ops {
 	struct module *owner;
 	int (*register_voter)(const char *name, enum dcvs_hw_type hw_type,
@@ -46,14 +54,25 @@ struct taoyao_perf_compat_ops {
 	int (*mbps_zones)(enum dcvs_hw_type hw, u32 *zones, bool set);
 };
 
+struct taoyao_l3_memlat_ops {
+	struct module *owner;
+	int (*tunable)(unsigned int cluster_cpu, enum taoyao_l3_tunable id,
+		       u32 *val, bool set);
+};
+
 #if IS_ENABLED(CONFIG_TAOYAO_PERF_COMPAT)
 void taoyao_perf_compat_bwmon_ready(enum dcvs_hw_type hw,
 				    const struct taoyao_perf_compat_ops *ops);
+void taoyao_perf_compat_l3_ready(const struct taoyao_l3_memlat_ops *ops);
 bool taoyao_perf_prefer_spread(void);
 #else
 static inline void
 taoyao_perf_compat_bwmon_ready(enum dcvs_hw_type hw,
 			       const struct taoyao_perf_compat_ops *ops)
+{
+}
+static inline void
+taoyao_perf_compat_l3_ready(const struct taoyao_l3_memlat_ops *ops)
 {
 }
 static inline bool taoyao_perf_prefer_spread(void)

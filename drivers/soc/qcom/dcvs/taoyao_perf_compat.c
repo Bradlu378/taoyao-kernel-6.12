@@ -7,6 +7,7 @@
 #define pr_fmt(fmt) "taoyao-perf-compat: " fmt
 
 #include <linux/bitops.h>
+#include <linux/cpu.h>
 #include <linux/devfreq.h>
 #include <linux/device.h>
 #include <linux/err.h>
@@ -44,9 +45,11 @@
 #define TPC_DDR_TYPE_LPDDR4X	7
 /* Vendor post_boot baseline floor on cpu-cpu-llcc-bw (300 MHz OPP) */
 #define TPC_LLCC_IDLE_MBPS	4577UL
-/* SM7325 EPSS L3 frequencies for PowerHAL sched_boost levels 1 and >=2 */
+/* SM7325 EPSS L3 frequencies for PowerHAL boosts and memlat compat nodes */
+#define TPC_L3_BASE_MIN_KHZ	300000U
 #define TPC_L3_BOOST_FULL_KHZ	1516800U
 #define TPC_L3_BOOST_RESTR_KHZ	1190400U
+#define TPC_NR_L3_CLUSTERS	3
 /* Blocks Gold/Prime/Silver power collapse (>900 us) during touch/launch bursts */
 #define TPC_BUSY_HYST_LAT_US	900
 
@@ -54,6 +57,17 @@ struct tpc_tunable_spec {
 	u32 min;
 	u32 max;
 	u32 def;
+};
+
+struct tpc_l3_cluster {
+	unsigned int			cpu;
+	const char			*dir_name;
+	const char			*mon_name;
+	struct kobject			*dir_kobj;
+	struct kobject			mon_kobj;
+	bool				mon_inited;
+	u32				tunable[TAOYAO_L3_NR_TUNABLES];
+	DECLARE_BITMAP(written, TAOYAO_L3_NR_TUNABLES);
 };
 
 struct tpc_bus {
@@ -82,14 +96,53 @@ struct tpc_bus {
 static DEFINE_MUTEX(tpc_lock);
 static struct tpc_bus *tpc_buses[NUM_DCVS_HW_TYPES];
 static const struct taoyao_perf_compat_ops *tpc_ops[NUM_DCVS_HW_TYPES];
+static const struct taoyao_l3_memlat_ops *tpc_l3_ops;
 static struct ctl_table_header *tpc_sysctl;
 static struct kobject *tpc_kobj;
+static struct kobject *tpc_memlat_kobj;
 static struct pm_qos_request tpc_hyst_qos;
 static bool tpc_hyst_qos_inited;
 static bool tpc_l3_voter;
 static u32 tpc_l3_floor_khz;
+static u32 tpc_l3_voted_khz;
 static bool tpc_prefer_spread_active;
 static int tpc_sched_boost;
+
+static struct tpc_l3_cluster tpc_l3_clusters[TPC_NR_L3_CLUSTERS] = {
+	{
+		.cpu = 0,
+		.dir_name = "c0_memlat",
+		.mon_name = "cpu0-cpu-l3-lat",
+		.tunable = {
+			[TAOYAO_L3_MIN_FREQ] = TPC_L3_BASE_MIN_KHZ,
+			[TAOYAO_L3_MAX_FREQ] = TPC_L3_BOOST_FULL_KHZ,
+			[TAOYAO_L3_RATIO_CEIL] = 400U,
+			[TAOYAO_L3_STALL_FLOOR] = 0U,
+		},
+	},
+	{
+		.cpu = 4,
+		.dir_name = "c4_memlat",
+		.mon_name = "cpu4-cpu-l3-lat",
+		.tunable = {
+			[TAOYAO_L3_MIN_FREQ] = TPC_L3_BASE_MIN_KHZ,
+			[TAOYAO_L3_MAX_FREQ] = TPC_L3_BOOST_FULL_KHZ,
+			[TAOYAO_L3_RATIO_CEIL] = 4000U,
+			[TAOYAO_L3_STALL_FLOOR] = 0U,
+		},
+	},
+	{
+		.cpu = 7,
+		.dir_name = "c7_memlat",
+		.mon_name = "cpu7-cpu-l3-lat",
+		.tunable = {
+			[TAOYAO_L3_MIN_FREQ] = TPC_L3_BASE_MIN_KHZ,
+			[TAOYAO_L3_MAX_FREQ] = TPC_L3_BOOST_FULL_KHZ,
+			[TAOYAO_L3_RATIO_CEIL] = 20000U,
+			[TAOYAO_L3_STALL_FLOOR] = 0U,
+		},
+	},
+};
 
 bool taoyao_perf_prefer_spread(void)
 {
@@ -184,13 +237,34 @@ static void tpc_vote(struct tpc_bus *bus)
 				    bus->floor_khz, tpc_hw_name[bus->hw], ret);
 }
 
+static u32 tpc_effective_l3_khz(void)
+{
+	u32 compat_floor = 0, compat_ceil = 0;
+	int i;
+
+	for (i = 0; i < TPC_NR_L3_CLUSTERS; i++) {
+		u32 min_f = tpc_l3_clusters[i].tunable[TAOYAO_L3_MIN_FREQ];
+		u32 max_f = tpc_l3_clusters[i].tunable[TAOYAO_L3_MAX_FREQ];
+
+		if (min_f > TPC_L3_BASE_MIN_KHZ)
+			compat_floor = max(compat_floor, min_f);
+		compat_ceil = max(compat_ceil, max_f);
+	}
+
+	if (!compat_ceil)
+		compat_ceil = TPC_L3_BOOST_FULL_KHZ;
+
+	return min(max(tpc_l3_floor_khz, compat_floor), compat_ceil);
+}
+
 static void tpc_vote_l3(void)
 {
 	const struct taoyao_perf_compat_ops *ops = tpc_ops[DCVS_DDR] ?
 						   tpc_ops[DCVS_DDR] :
 						   tpc_ops[DCVS_LLCC];
+	u32 target_khz = tpc_effective_l3_khz();
 	struct dcvs_freq vote = {
-		.ib = tpc_l3_floor_khz,
+		.ib = target_khz,
 		.ab = 0,
 		.hw_type = DCVS_L3,
 	};
@@ -202,7 +276,7 @@ static void tpc_vote_l3(void)
 		return;
 
 	if (!tpc_l3_voter) {
-		if (!tpc_l3_floor_khz)
+		if (!target_khz)
 			return;
 		ret = ops->register_voter(TPC_L3_VOTER, DCVS_L3, DCVS_SLOW_PATH);
 		if (ret < 0) {
@@ -211,12 +285,39 @@ static void tpc_vote_l3(void)
 			return;
 		}
 		tpc_l3_voter = true;
+	} else if (target_khz == tpc_l3_voted_khz) {
+		return;
 	}
 
 	ret = ops->update_votes(TPC_L3_VOTER, &vote, BIT(0), DCVS_SLOW_PATH);
 	if (ret < 0)
 		pr_err_ratelimited("floor %u kHz on bus_dcvs L3: %d\n",
-				   tpc_l3_floor_khz, ret);
+				   target_khz, ret);
+	else
+		tpc_l3_voted_khz = target_khz;
+}
+
+static void tpc_sync_l3(void)
+{
+	unsigned long id;
+	int i, ret;
+	u32 val;
+
+	lockdep_assert_held(&tpc_lock);
+
+	if (!tpc_l3_ops)
+		return;
+
+	for (i = 0; i < TPC_NR_L3_CLUSTERS; i++) {
+		struct tpc_l3_cluster *cl = &tpc_l3_clusters[i];
+
+		for_each_set_bit(id, cl->written, TAOYAO_L3_NR_TUNABLES) {
+			val = cl->tunable[id];
+			ret = tpc_l3_ops->tunable(cl->cpu, id, &val, true);
+			if (!ret)
+				cl->tunable[id] = val;
+		}
+	}
 }
 
 static u32 tpc_bus_floor_khz(const struct tpc_bus *bus)
@@ -309,6 +410,21 @@ void taoyao_perf_compat_bwmon_ready(enum dcvs_hw_type hw,
 	mutex_unlock(&tpc_lock);
 }
 EXPORT_SYMBOL_GPL(taoyao_perf_compat_bwmon_ready);
+
+void taoyao_perf_compat_l3_ready(const struct taoyao_l3_memlat_ops *ops)
+{
+	if (!ops || !ops->tunable)
+		return;
+
+	mutex_lock(&tpc_lock);
+	if (!tpc_l3_ops && try_module_get(ops->owner)) {
+		tpc_l3_ops = ops;
+		tpc_sync_l3();
+		tpc_vote_l3();
+	}
+	mutex_unlock(&tpc_lock);
+}
+EXPORT_SYMBOL_GPL(taoyao_perf_compat_l3_ready);
 
 /* ------------------------------------------------------------------ */
 /* devfreq device and the bw_hwmon governor                           */
@@ -949,6 +1065,153 @@ static struct ctl_table tpc_walt_table[] = {
 };
 
 /* ------------------------------------------------------------------ */
+/* /sys/devices/system/cpu/memlat/c{0,4,7}_memlat/cpu{0,4,7}-cpu-l3-lat */
+
+static ssize_t tpc_l3_attr_show(struct kobject *kobj,
+				enum taoyao_l3_tunable id, char *buf)
+{
+	struct tpc_l3_cluster *cl = container_of(kobj, struct tpc_l3_cluster,
+						 mon_kobj);
+	u32 val;
+
+	mutex_lock(&tpc_lock);
+	val = cl->tunable[id];
+	if (tpc_l3_ops)
+		tpc_l3_ops->tunable(cl->cpu, id, &val, false);
+	mutex_unlock(&tpc_lock);
+
+	return sysfs_emit(buf, "%u\n", val);
+}
+
+static ssize_t tpc_l3_attr_store(struct kobject *kobj,
+				 enum taoyao_l3_tunable id,
+				 const char *buf, size_t count)
+{
+	struct tpc_l3_cluster *cl = container_of(kobj, struct tpc_l3_cluster,
+						 mon_kobj);
+	u32 val;
+	int ret;
+
+	ret = kstrtou32(buf, 10, &val);
+	if (ret)
+		return ret;
+
+	switch (id) {
+	case TAOYAO_L3_MIN_FREQ:
+		val = clamp(val, TPC_L3_BASE_MIN_KHZ, TPC_L3_BOOST_FULL_KHZ);
+		break;
+	case TAOYAO_L3_MAX_FREQ:
+		val = clamp(val, TPC_L3_BASE_MIN_KHZ, TPC_L3_BOOST_FULL_KHZ);
+		break;
+	case TAOYAO_L3_RATIO_CEIL:
+		val = clamp(val, 1U, 20000000U);
+		break;
+	case TAOYAO_L3_STALL_FLOOR:
+		val = min(val, 100U);
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	mutex_lock(&tpc_lock);
+	if (id == TAOYAO_L3_MIN_FREQ &&
+	    val > cl->tunable[TAOYAO_L3_MAX_FREQ])
+		val = cl->tunable[TAOYAO_L3_MAX_FREQ];
+	else if (id == TAOYAO_L3_MAX_FREQ &&
+		 val < cl->tunable[TAOYAO_L3_MIN_FREQ])
+		val = cl->tunable[TAOYAO_L3_MIN_FREQ];
+
+	if (tpc_l3_ops)
+		tpc_l3_ops->tunable(cl->cpu, id, &val, true);
+
+	cl->tunable[id] = val;
+	__set_bit(id, cl->written);
+
+	if (id == TAOYAO_L3_MIN_FREQ || id == TAOYAO_L3_MAX_FREQ)
+		tpc_vote_l3();
+	mutex_unlock(&tpc_lock);
+
+	return count;
+}
+
+#define TPC_L3_ATTR(_name, _id)						\
+static ssize_t tpc_l3_##_name##_show(struct kobject *kobj,		\
+				     struct kobj_attribute *attr,	\
+				     char *buf)				\
+{									\
+	return tpc_l3_attr_show(kobj, (_id), buf);			\
+}									\
+static ssize_t tpc_l3_##_name##_store(struct kobject *kobj,		\
+				      struct kobj_attribute *attr,	\
+				      const char *buf, size_t count)	\
+{									\
+	return tpc_l3_attr_store(kobj, (_id), buf, count);		\
+}									\
+static struct kobj_attribute tpc_l3_attr_##_name =			\
+	__ATTR(_name, 0644, tpc_l3_##_name##_show, tpc_l3_##_name##_store)
+
+TPC_L3_ATTR(min_freq, TAOYAO_L3_MIN_FREQ);
+TPC_L3_ATTR(max_freq, TAOYAO_L3_MAX_FREQ);
+TPC_L3_ATTR(ratio_ceil, TAOYAO_L3_RATIO_CEIL);
+TPC_L3_ATTR(stall_floor, TAOYAO_L3_STALL_FLOOR);
+
+static struct attribute *tpc_l3_mon_attrs[] = {
+	&tpc_l3_attr_min_freq.attr,
+	&tpc_l3_attr_max_freq.attr,
+	&tpc_l3_attr_ratio_ceil.attr,
+	&tpc_l3_attr_stall_floor.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(tpc_l3_mon);
+
+static void tpc_l3_mon_release(struct kobject *kobj)
+{
+}
+
+static const struct kobj_type tpc_l3_mon_ktype = {
+	.release = tpc_l3_mon_release,
+	.sysfs_ops = &kobj_sysfs_ops,
+	.default_groups = tpc_l3_mon_groups,
+};
+
+static void __init tpc_init_l3_sysfs(void)
+{
+	struct device *cpu_root;
+	int i, ret;
+
+	cpu_root = bus_get_dev_root(&cpu_subsys);
+	if (!cpu_root)
+		return;
+
+	tpc_memlat_kobj = kobject_create_and_add("memlat", &cpu_root->kobj);
+	put_device(cpu_root);
+	if (!tpc_memlat_kobj) {
+		pr_err("cannot create /sys/devices/system/cpu/memlat\n");
+		return;
+	}
+
+	for (i = 0; i < TPC_NR_L3_CLUSTERS; i++) {
+		struct tpc_l3_cluster *cl = &tpc_l3_clusters[i];
+
+		cl->dir_kobj = kobject_create_and_add(cl->dir_name,
+						      tpc_memlat_kobj);
+		if (!cl->dir_kobj) {
+			pr_err("cannot create %s kobject\n", cl->dir_name);
+			continue;
+		}
+		ret = kobject_init_and_add(&cl->mon_kobj, &tpc_l3_mon_ktype,
+					   cl->dir_kobj, "%s", cl->mon_name);
+		if (ret) {
+			pr_err("cannot create %s/%s: %d\n", cl->dir_name,
+			       cl->mon_name, ret);
+			kobject_put(&cl->mon_kobj);
+			continue;
+		}
+		cl->mon_inited = true;
+	}
+}
+
+/* ------------------------------------------------------------------ */
 
 static bool __init tpc_dt_has_node(void)
 {
@@ -980,6 +1243,8 @@ static int __init tpc_init(void)
 
 	cpu_latency_qos_add_request(&tpc_hyst_qos, PM_QOS_DEFAULT_VALUE);
 	tpc_hyst_qos_inited = true;
+
+	tpc_init_l3_sysfs();
 
 	tpc_kobj = kobject_create_and_add("taoyao", kernel_kobj);
 	if (!tpc_kobj) {

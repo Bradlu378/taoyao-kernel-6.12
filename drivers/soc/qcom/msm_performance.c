@@ -34,6 +34,7 @@
 #include <linux/cpufreq.h>
 #include <linux/cpuhotplug.h>
 #include <linux/cpumask.h>
+#include <linux/ctype.h>
 #include <linux/errno.h>
 #include <linux/init.h>
 #include <linux/kobject.h>
@@ -221,35 +222,47 @@ static inline s32 msm_perf_max_qos_val(unsigned int val)
 				 (s32)min_t(unsigned int, val, S32_MAX);
 }
 
-static int freq_qos_ensure_cpu(unsigned int cpu, struct cpufreq_policy *policy)
+static int msm_perf_sync_policy(struct cpufreq_policy *policy,
+				bool update_min, bool update_max)
 {
-	struct freq_qos_request *req_min = &per_cpu(qos_req_min, cpu);
-	struct freq_qos_request *req_max = &per_cpu(qos_req_max, cpu);
-	struct cpu_status *stats = &per_cpu(msm_perf_cpu_stats, cpu);
+	unsigned int lead = cpumask_first(policy->related_cpus);
+	struct freq_qos_request *req_min = &per_cpu(qos_req_min, lead);
+	struct freq_qos_request *req_max = &per_cpu(qos_req_max, lead);
+	unsigned int sib, min_val = 0, max_val = UINT_MAX;
 	bool added_min = false;
+	s32 qos_min, qos_max;
 	int ret;
+
+	for_each_cpu(sib, policy->related_cpus) {
+		const struct cpu_status *st = &per_cpu(msm_perf_cpu_stats, sib);
+
+		min_val = max(min_val, st->min);
+		max_val = min(max_val, st->max);
+	}
+
+	qos_min = (s32)min_t(unsigned int, min_val, S32_MAX);
+	qos_max = msm_perf_max_qos_val(msm_perf_round_up_max(lead, policy, max_val));
 
 	if (!freq_qos_request_active(req_min)) {
 		ret = freq_qos_add_request(&policy->constraints, req_min,
-					   FREQ_QOS_MIN,
-					   (s32)min_t(unsigned int, stats->min,
-						      S32_MAX));
+					   FREQ_QOS_MIN, qos_min);
 		if (ret < 0)
 			return ret;
 		added_min = true;
+	} else if (update_min) {
+		freq_qos_update_request(req_min, qos_min);
 	}
 
 	if (!freq_qos_request_active(req_max)) {
 		ret = freq_qos_add_request(&policy->constraints, req_max,
-					   FREQ_QOS_MAX,
-					   msm_perf_max_qos_val(
-						   msm_perf_round_up_max(cpu, policy,
-									 stats->max)));
+					   FREQ_QOS_MAX, qos_max);
 		if (ret < 0) {
 			if (added_min)
 				freq_qos_remove_request(req_min);
 			return ret;
 		}
+	} else if (update_max) {
+		freq_qos_update_request(req_max, qos_max);
 	}
 
 	return 0;
@@ -258,15 +271,20 @@ static int freq_qos_ensure_cpu(unsigned int cpu, struct cpufreq_policy *policy)
 static int freq_qos_request_init(void)
 {
 	struct cpufreq_policy *policy;
+	cpumask_t visited;
 	unsigned int cpu;
 	int ret;
 
+	cpumask_clear(&visited);
 	for_each_present_cpu(cpu) {
+		if (cpumask_test_cpu(cpu, &visited))
+			continue;
 		policy = msm_perf_get_policy(cpu);
 		if (!policy)
 			continue;
 
-		ret = freq_qos_ensure_cpu(cpu, policy);
+		cpumask_or(&visited, &visited, policy->related_cpus);
+		ret = msm_perf_sync_policy(policy, false, false);
 		cpufreq_cpu_put(policy);
 		if (ret < 0) {
 			pr_err("%s: Failed to add freq constraint for cpu%u (%d)\n",
@@ -279,18 +297,16 @@ static int freq_qos_request_init(void)
 }
 
 /*
- * Parse "cpu:freq cpu:freq ..." and apply it to the min or max freq QoS
- * request of every CPU in limit_mask, even when individual CPUs are paused.
+ * Parse "cpu:freq cpu:freq ..." and apply aggregated min/max freq QoS
+ * constraints once per affected cpufreq policy.
  */
 static int set_cpu_freq_limit(const char *buf, bool is_max)
 {
-	int i, ntokens = 0;
-	unsigned int val, cpu, target;
-	s32 qos_val;
-	const char *cp = buf;
+	int i;
+	unsigned int val, cpu;
+	const char *cp;
 	struct cpu_status *i_cpu_stats;
 	struct cpufreq_policy *policy;
-	struct freq_qos_request *req;
 	struct cpumask *limit_mask = is_max ? limit_mask_max : limit_mask_min;
 	int ret = 0;
 
@@ -303,26 +319,29 @@ static int set_cpu_freq_limit(const char *buf, bool is_max)
 		ready_for_freq_updates = true;
 	}
 
-	while (*cp && (cp = strpbrk(cp + 1, " :")))
-		ntokens++;
-
-	/* CPU:value pair */
-	if (!(ntokens % 2)) {
+	cp = skip_spaces(buf);
+	if (!*cp) {
 		ret = -EINVAL;
 		goto unlock;
 	}
 
-	cp = buf;
 	cpumask_clear(limit_mask);
-	for (i = 0; i < ntokens; i += 2) {
-		if (!cp || sscanf(cp, "%u:%u", &cpu, &val) != 2) {
+	while (*cp) {
+		int consumed = 0;
+
+		if (sscanf(cp, "%u:%u%n", &cpu, &val, &consumed) != 2 ||
+		    !consumed) {
 			ret = -EINVAL;
 			goto unlock;
 		}
-		if (cpu >= nr_cpu_ids)
-			break;
+		cp += consumed;
+		if (*cp && !isspace((unsigned char)*cp)) {
+			ret = -EINVAL;
+			goto unlock;
+		}
+		cp = skip_spaces(cp);
 
-		if (cpu_possible(cpu)) {
+		if (cpu < nr_cpu_ids && cpu_possible(cpu)) {
 			i_cpu_stats = &per_cpu(msm_perf_cpu_stats, cpu);
 
 			if (is_max)
@@ -331,33 +350,19 @@ static int set_cpu_freq_limit(const char *buf, bool is_max)
 				i_cpu_stats->min = val;
 			cpumask_set_cpu(cpu, limit_mask);
 		}
-
-		cp = strnchr(cp, strlen(cp), ' ');
-		if (cp)
-			cp++;
 	}
 
-	cpus_read_lock();
-	for_each_cpu(i, limit_mask) {
-		i_cpu_stats = &per_cpu(msm_perf_cpu_stats, i);
+	while ((i = cpumask_first(limit_mask)) < nr_cpu_ids) {
 		policy = msm_perf_get_policy(i);
-		if (policy)
-			freq_qos_ensure_cpu(i, policy);
-
-		req = is_max ? &per_cpu(qos_req_max, i) :
-			       &per_cpu(qos_req_min, i);
-		target = is_max ? msm_perf_round_up_max(i, policy, i_cpu_stats->max) :
-				  i_cpu_stats->min;
-		qos_val = is_max ? msm_perf_max_qos_val(target) :
-				   (s32)min_t(unsigned int, target, S32_MAX);
-
-		if (freq_qos_request_active(req))
-			freq_qos_update_request(req, qos_val);
-
-		if (policy)
-			cpufreq_cpu_put(policy);
+		if (!policy) {
+			cpumask_clear_cpu(i, limit_mask);
+			continue;
+		}
+		cpumask_clear_cpu(i, limit_mask);
+		cpumask_andnot(limit_mask, limit_mask, policy->related_cpus);
+		msm_perf_sync_policy(policy, !is_max, is_max);
+		cpufreq_cpu_put(policy);
 	}
-	cpus_read_unlock();
 
 unlock:
 	mutex_unlock(&msm_perf_freq_lock);
@@ -744,29 +749,22 @@ module_param_cb(inst, &param_ops_cpu_total_instruction, NULL, 0444);
 static void cpu_hotplug_notify_fn(struct work_struct *work)
 {
 	struct cpufreq_policy *policy;
+	cpumask_t visited;
 	unsigned int cpu;
 
 	mutex_lock(&msm_perf_freq_lock);
 	if (ready_for_freq_updates) {
-		cpus_read_lock();
-		for_each_online_cpu(cpu) {
-			struct cpu_status *stats = &per_cpu(msm_perf_cpu_stats, cpu);
-
+		cpumask_clear(&visited);
+		for_each_present_cpu(cpu) {
+			if (cpumask_test_cpu(cpu, &visited))
+				continue;
 			policy = msm_perf_get_policy(cpu);
 			if (!policy)
 				continue;
-			if (!freq_qos_ensure_cpu(cpu, policy)) {
-				freq_qos_update_request(&per_cpu(qos_req_min, cpu),
-					(s32)min_t(unsigned int, stats->min,
-						   S32_MAX));
-				freq_qos_update_request(&per_cpu(qos_req_max, cpu),
-					msm_perf_max_qos_val(
-						msm_perf_round_up_max(cpu, policy,
-								      stats->max)));
-			}
+			cpumask_or(&visited, &visited, policy->related_cpus);
+			msm_perf_sync_policy(policy, true, true);
 			cpufreq_cpu_put(policy);
 		}
-		cpus_read_unlock();
 	}
 	mutex_unlock(&msm_perf_freq_lock);
 

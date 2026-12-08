@@ -937,11 +937,13 @@ static void bwmon_jiffies_update_cb(void *unused, void *extra)
 	unsigned long flags;
 	ktime_t now = ktime_get();
 	s64 delta_ns;
-	bool sched_update = false, low_power_update = false;
+	bool sched_update, low_power_update;
 	int new_boost_state = -1;
 
 	spin_lock_irqsave(&list_lock, flags);
 	list_for_each_entry(node, &hwmon_list, list) {
+		sched_update = false;
+		low_power_update = false;
 		hw = node->hw;
 		if (!hw->is_active)
 			continue;

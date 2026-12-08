@@ -34,6 +34,11 @@ static int commit_icc_freq(struct dcvs_path *path, struct dcvs_freq *freqs,
 	u32 icc_ib = freqs->ib * hw->width;
 	u32 icc_ab = freqs->ab * hw->width;
 
+	if (hw->type == DCVS_DDRQOS && freqs->ib <= hw->hw_min_freq) {
+		icc_ib = 0;
+		icc_ab = 0;
+	}
+
 	ret = icc_set_bw(icc_path, icc_ab, icc_ib);
 	if (ret < 0) {
 		dev_err(path->dev, "icc set bw request failed: %d\n", ret);
