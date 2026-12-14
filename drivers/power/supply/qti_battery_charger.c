@@ -499,6 +499,7 @@ struct battery_chg_dev {
 	struct completion		ack;
 	struct completion		fw_buf_ack;
 	struct completion		fw_update_ack;
+	u64				pending_seq;
 	u32				pending_opcode;
 	u32				pending_property;
 	bool				pending_has_property;
@@ -727,6 +728,9 @@ static void battery_chg_prepare_req(struct battery_chg_dev *bcdev,
 		} else if (len == sizeof(struct xm_set_wls_bin_req_msg)) {
 			prop_id = ((const struct xm_set_wls_bin_req_msg *)data)->property_id;
 			has_prop = true;
+		} else if (len == sizeof(struct wls_fw_resp_msg)) {
+			prop_id = ((const struct wls_fw_resp_msg *)data)->property_id;
+			has_prop = true;
 #endif
 		}
 		break;
@@ -736,6 +740,7 @@ static void battery_chg_prepare_req(struct battery_chg_dev *bcdev,
 
 	spin_lock_irqsave(&bcdev->ack_lock, flags);
 	reinit_completion(&bcdev->ack);
+	bcdev->pending_seq++;
 	bcdev->error_prop = false;
 	bcdev->pending_opcode = hdr->opcode;
 	bcdev->pending_property = prop_id;
@@ -748,6 +753,7 @@ static int battery_chg_write(struct battery_chg_dev *bcdev, void *data,
 				int len)
 {
 	unsigned long flags;
+	bool err_prop = false;
 	int rc;
 
 	/*
@@ -775,6 +781,8 @@ static int battery_chg_write(struct battery_chg_dev *bcdev, void *data,
 					msecs_to_jiffies(BC_WAIT_TIME_MS));
 		spin_lock_irqsave(&bcdev->ack_lock, flags);
 		bcdev->request_pending = false;
+		err_prop = bcdev->error_prop;
+		bcdev->error_prop = false;
 		spin_unlock_irqrestore(&bcdev->ack_lock, flags);
 		if (!rc) {
 			pr_err("Error, timed out sending message\n");
@@ -791,13 +799,12 @@ static int battery_chg_write(struct battery_chg_dev *bcdev, void *data,
 		 * avoids wasting time waiting in the above timeout condition for this
 		 * type of error.
 		 */
-		if (bcdev->error_prop) {
-			bcdev->error_prop = false;
+		if (err_prop)
 			rc = -ENODATA;
-		}
 	} else {
 		spin_lock_irqsave(&bcdev->ack_lock, flags);
 		bcdev->request_pending = false;
+		bcdev->error_prop = false;
 		spin_unlock_irqrestore(&bcdev->ack_lock, flags);
 	}
 	mutex_unlock(&bcdev->rw_lock);
@@ -1097,7 +1104,7 @@ EXPORT_SYMBOL(qti_battery_charger_get_prop);
 
 static bool battery_chg_is_matching_reply(struct battery_chg_dev *bcdev,
 					  const struct battery_charger_resp_msg *resp_msg,
-					  size_t len)
+					  size_t len, u64 *matched_seq)
 {
 	unsigned long flags;
 	bool match = false;
@@ -1111,6 +1118,7 @@ static bool battery_chg_is_matching_reply(struct battery_chg_dev *bcdev,
 			   resp_msg->property_id == bcdev->pending_property) {
 			match = true;
 		} else if (len == sizeof(*resp_msg) &&
+			   resp_msg->property_id == 0 &&
 			   (resp_msg->hdr.opcode == BC_BATTERY_STATUS_SET ||
 			    resp_msg->hdr.opcode == BC_USB_STATUS_SET ||
 			    resp_msg->hdr.opcode == BC_WLS_STATUS_SET
@@ -1121,21 +1129,23 @@ static bool battery_chg_is_matching_reply(struct battery_chg_dev *bcdev,
 			match = true;
 #ifdef CONFIG_MACH_XIAOMI
 		} else if (resp_msg->hdr.opcode == BC_XM_STATUS_SET &&
+			   resp_msg->property_id == 0 &&
 			   (len == sizeof(struct xm_verify_digest_resp_msg) ||
 			    len == sizeof(struct xm_verify_digest_sha1_resp_msg) ||
 			    len == sizeof(struct xm_ss_auth_resp_msg))) {
 			match = true;
 #endif
 		}
+		if (match)
+			*matched_seq = bcdev->pending_seq;
 	}
 	spin_unlock_irqrestore(&bcdev->ack_lock, flags);
 
 	return match;
 }
 
-static bool validate_message(struct battery_chg_dev *bcdev,
-			struct battery_charger_resp_msg *resp_msg, size_t len,
-			bool match)
+static bool validate_message(struct battery_charger_resp_msg *resp_msg,
+			size_t len, bool match, bool *err_prop)
 {
 #ifdef CONFIG_MACH_XIAOMI
 	struct xm_verify_digest_resp_msg *verify_digest_resp_msg = (struct xm_verify_digest_resp_msg *)resp_msg;
@@ -1155,7 +1165,7 @@ static bool validate_message(struct battery_chg_dev *bcdev,
 		if (match) {
 			pr_err("Incorrect response length %zu for opcode %#x\n",
 			       len, resp_msg->hdr.opcode);
-			bcdev->error_prop = true;
+			*err_prop = true;
 		} else {
 			pr_debug("Ignoring unsolicited %zu-byte msg for opcode %#x\n",
 				 len, resp_msg->hdr.opcode);
@@ -1174,7 +1184,7 @@ static bool validate_message(struct battery_chg_dev *bcdev,
 				resp_msg->hdr.opcode, resp_msg->property_id,
 				(int)resp_msg->ret_code);
 		if (match)
-			bcdev->error_prop = true;
+			*err_prop = true;
 		return false;
 	}
 
@@ -1202,17 +1212,21 @@ static void handle_message(struct battery_chg_dev *bcdev, void *data,
 	struct wireless_fw_update_status *fw_update_msg;
 	struct wireless_fw_get_version_resp *fw_ver_msg;
 	struct psy_state *pst;
+	u64 matched_seq = 0;
+	bool err_prop = false;
 	bool ack_set = false;
 	bool match;
 
-	match = battery_chg_is_matching_reply(bcdev, resp_msg, len);
+	match = battery_chg_is_matching_reply(bcdev, resp_msg, len,
+					      &matched_seq);
 
 	switch (resp_msg->hdr.opcode) {
 	case BC_BATTERY_STATUS_GET:
 		pst = &bcdev->psy_list[PSY_TYPE_BATTERY];
 
 		/* Handle model response uniquely as it's a string */
-		if (pst->model && len == sizeof(*model_resp_msg)) {
+		if (pst->model && len == sizeof(*model_resp_msg) &&
+		    model_resp_msg->property_id == BATT_MODEL_NAME) {
 			memcpy(pst->model, model_resp_msg->model, MAX_STR_LEN - 1);
 			pst->model[MAX_STR_LEN - 1] = '\0';
 			ack_set = true;
@@ -1222,7 +1236,7 @@ static void handle_message(struct battery_chg_dev *bcdev, void *data,
 		}
 
 		/* Other response should be of same type as they've u32 value */
-		if (validate_message(bcdev, resp_msg, len, match) &&
+		if (validate_message(resp_msg, len, match, &err_prop) &&
 		    resp_msg->property_id < pst->prop_count) {
 			pst->prop[resp_msg->property_id] = resp_msg->value;
 			ack_set = true;
@@ -1231,7 +1245,7 @@ static void handle_message(struct battery_chg_dev *bcdev, void *data,
 		break;
 	case BC_USB_STATUS_GET:
 		pst = &bcdev->psy_list[PSY_TYPE_USB];
-		if (validate_message(bcdev, resp_msg, len, match) &&
+		if (validate_message(resp_msg, len, match, &err_prop) &&
 		    resp_msg->property_id < pst->prop_count) {
 			pst->prop[resp_msg->property_id] = resp_msg->value;
 #ifdef CONFIG_MACH_XIAOMI
@@ -1263,7 +1277,8 @@ static void handle_message(struct battery_chg_dev *bcdev, void *data,
 
 #ifdef CONFIG_MACH_XIAOMI
 		/* Handle model response uniquely as it's a string */
-		if (pst->version && len == sizeof(*wls_fw_ver_resp_msg)) {
+		if (pst->version && len == sizeof(*wls_fw_ver_resp_msg) &&
+		    wls_fw_ver_resp_msg->property_id == WLS_FW_VER) {
 			memcpy(pst->version, wls_fw_ver_resp_msg->version, MAX_STR_LEN - 1);
 			pst->version[MAX_STR_LEN - 1] = '\0';
 			ack_set = true;
@@ -1271,7 +1286,7 @@ static void handle_message(struct battery_chg_dev *bcdev, void *data,
 		}
 #endif
 
-		if (validate_message(bcdev, resp_msg, len, match) &&
+		if (validate_message(resp_msg, len, match, &err_prop) &&
 		    resp_msg->property_id < pst->prop_count) {
 			pst->prop[resp_msg->property_id] = resp_msg->value;
 			ack_set = true;
@@ -1310,7 +1325,7 @@ static void handle_message(struct battery_chg_dev *bcdev, void *data,
 			ack_set = true;
 			break;
 		}
-		if (validate_message(bcdev, resp_msg, len, match) &&
+		if (validate_message(resp_msg, len, match, &err_prop) &&
 			resp_msg->property_id < pst->prop_count) {
 			pst->prop[resp_msg->property_id] = resp_msg->value;
 			ack_set = true;
@@ -1324,7 +1339,7 @@ static void handle_message(struct battery_chg_dev *bcdev, void *data,
 #ifdef CONFIG_MACH_XIAOMI
 	case BC_XM_STATUS_SET:
 #endif
-		if (validate_message(bcdev, data, len, match))
+		if (validate_message(data, len, match, &err_prop))
 			ack_set = true;
 
 		break;
@@ -1387,11 +1402,14 @@ static void handle_message(struct battery_chg_dev *bcdev, void *data,
 		break;
 	}
 
-	if (match && (ack_set || bcdev->error_prop)) {
+	if (match && (ack_set || err_prop)) {
 		unsigned long flags;
 
 		spin_lock_irqsave(&bcdev->ack_lock, flags);
-		if (bcdev->request_pending) {
+		if (bcdev->request_pending &&
+		    bcdev->pending_seq == matched_seq) {
+			if (err_prop)
+				bcdev->error_prop = true;
 			bcdev->request_pending = false;
 			complete(&bcdev->ack);
 		}
