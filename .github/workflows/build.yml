@@ -13,9 +13,9 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: 'Release version X.Y[.Z] (e.g. 0.33 -> taoyao-6.12-v0.33.zip)'
+        description: 'Release version X.Y[.Z] (e.g. 0.34 -> taoyao-6.12-v0.34.zip)'
         required: true
-        default: '0.33'
+        default: '0.34'
         type: string
       ksu_variant:
         description: 'Build target'
@@ -26,6 +26,14 @@ on:
           - both
           - SukiSU
           - none
+      build_profile:
+        description: 'Build profile (release = fast production config, debug = heavy diagnostic overlay)'
+        required: true
+        default: 'release'
+        type: choice
+        options:
+          - release
+          - debug
       ksu_ref:
         description: 'Pinned SukiSU-Nova commit SHA or tag'
         required: false
@@ -44,7 +52,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: build-612-${{ github.ref }}-${{ inputs.release_version || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '0.33' }}-${{ inputs.ksu_variant || 'both' }}
+  group: build-612-${{ github.ref }}-${{ inputs.release_version || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '0.34' }}-${{ inputs.ksu_variant || 'both' }}-${{ inputs.build_profile || 'release' }}
   cancel-in-progress: true
 
 env:
@@ -59,7 +67,7 @@ env:
 
 jobs:
   build:
-    name: taoyao ${{ (inputs.release_version && format('v{0}', inputs.release_version)) || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || 'v0.33' }} (${{ matrix.ksu_variant }})
+    name: taoyao ${{ (inputs.release_version && format('v{0}', inputs.release_version)) || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || 'v0.34' }} (${{ matrix.ksu_variant }}${{ inputs.build_profile == 'debug' && ', debug' || '' }})
     runs-on: ${{ (github.event_name == 'workflow_dispatch' && github.actor == 'Meddax' && inputs.runner == 'self-hosted') && 'self-hosted' || 'ubuntu-24.04' }}
     timeout-minutes: 180
     strategy:
@@ -145,6 +153,7 @@ jobs:
           IN_KSU: ${{ matrix.ksu_variant }}
           IN_KSU_REF: ${{ inputs.ksu_ref }}
           IN_REL_VER: ${{ inputs.release_version }}
+          IN_PROFILE: ${{ inputs.build_profile }}
         run: |
           set -euo pipefail
           rm -rf KernelSU drivers/kernelsu out build.log ./*.zip ./*.sha256
@@ -152,6 +161,16 @@ jobs:
           git clean -ffdx
 
           . ./build.config.constants
+          BUILD_PROFILE="${IN_PROFILE:-release}"
+          if [ "$BUILD_PROFILE" != "release" ] && [ "$BUILD_PROFILE" != "debug" ]; then
+            echo "Invalid build_profile (expected release or debug): $BUILD_PROFILE" >&2
+            exit 1
+          fi
+          if [ "$BUILD_PROFILE" = "debug" ]; then
+            PROF_SUFFIX="-debug"
+          else
+            PROF_SUFFIX=""
+          fi
           KSU_REF="${IN_KSU_REF:-$DEFAULT_KSU_SHA}"
           if ! printf '%s' "$KSU_REF" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$'; then
             echo "Invalid ksu_ref (must not start with '-' or contain unsafe chars): $KSU_REF" >&2
@@ -162,7 +181,7 @@ jobs:
           elif [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ "${GITHUB_REF_NAME#v}" != "${GITHUB_REF_NAME}" ]; then
             REL_VER="${GITHUB_REF_NAME#v}"
           else
-            REL_VER="0.33"
+            REL_VER="0.34"
           fi
           if ! printf '%s' "$REL_VER" | grep -Eq '^[0-9]{1,6}\.[0-9]{1,6}(\.[0-9]{1,6})?$'; then
             echo "Invalid release_version (expected X.Y or X.Y.Z): $REL_VER" >&2
@@ -173,7 +192,7 @@ jobs:
           else
             CACHE_BASE="${XDG_CACHE_HOME:-$HOME/.cache}/taoyao-612"
             TC_ROOT="${CACHE_BASE}/tc"
-            CCACHE_LOCAL="${CACHE_BASE}/ccache/${IN_KSU}"
+            CCACHE_LOCAL="${CACHE_BASE}/ccache/${IN_KSU}${PROF_SUFFIX}"
             mkdir -p "$TC_ROOT" "$CCACHE_LOCAL"
             ccache --set-config=cache_dir="$CCACHE_LOCAL" \
                    --set-config=max_size=10G \
@@ -186,14 +205,17 @@ jobs:
           echo "KSU_VARIANT=$IN_KSU" >> "$GITHUB_ENV"
           echo "KSU_REF=$KSU_REF" >> "$GITHUB_ENV"
           echo "REL_VER=$REL_VER" >> "$GITHUB_ENV"
-          echo "VER_SUFFIX=-v$REL_VER" >> "$GITHUB_ENV"
+          echo "BUILD_PROFILE=$BUILD_PROFILE" >> "$GITHUB_ENV"
+          echo "PROF_SUFFIX=$PROF_SUFFIX" >> "$GITHUB_ENV"
+          echo "VER_SUFFIX=-v${REL_VER}${PROF_SUFFIX}" >> "$GITHUB_ENV"
 
       - name: Setup ccache (GitHub-hosted)
         if: runner.environment == 'github-hosted'
         uses: hendrikmuhs/ccache-action@a1209f81afb8c005c13b4296c32e363431bffea5 # v1.2.17
         with:
-          key: taoyao-612-${{ matrix.ksu_variant }}-${{ env.CLANG_REV }}
+          key: taoyao-612${{ env.PROF_SUFFIX }}-${{ matrix.ksu_variant }}-${{ env.CLANG_REV }}
           restore-keys: |
+            taoyao-612${{ env.PROF_SUFFIX }}-${{ matrix.ksu_variant }}-
             taoyao-612-${{ matrix.ksu_variant }}-
           max-size: 2G
 
@@ -479,13 +501,22 @@ jobs:
               "KSU_BUILD_REF=${KSU_REF}"
             )
           fi
+          if [ "$BUILD_PROFILE" = "debug" ]; then
+            MAKE_ARGS+=(
+              "WLAN_EXTRA_CFG=CONFIG_WLAN_DEBUG_VERSION=y CONFIG_WLAN_LOG_INFO=y CONFIG_TRACE_RECORD_FEATURE=y"
+            )
+          fi
 
           make "${MAKE_ARGS[@]}" rustavailable
           make "${MAKE_ARGS[@]}" "$DEFCONFIG"
 
           scripts/config --file out/.config -d LOCALVERSION_AUTO
           if [ "$KSU_VARIANT" = "SukiSU" ]; then
-            scripts/config --file out/.config -e KSU -e KPROBES -e KPROBE_EVENTS
+            scripts/config --file out/.config -e KSU -e KPROBES -e KPROBE_EVENTS -e KALLSYMS_ALL
+          fi
+          if [ "$BUILD_PROFILE" = "debug" ]; then
+            KCONFIG_CONFIG=out/.config scripts/kconfig/merge_config.sh -m -O out \
+              out/.config arch/arm64/configs/taoyao_debug.config
           fi
 
           RLLVM=$(rustc --version --verbose | sed -n 's/^LLVM version: //p')
@@ -497,13 +528,25 @@ jobs:
 
           make "${MAKE_ARGS[@]}" olddefconfig
 
-          PYTHONDONTWRITEBYTECODE=1 python3 scripts/checks/cfgcheck.py "arch/arm64/configs/$DEFCONFIG" out/.config \
-            --ignore CONFIG_LOCALVERSION CONFIG_LOCALVERSION_AUTO \
-                     CONFIG_KSU CONFIG_KPROBES CONFIG_KPROBE_EVENTS \
-                     CONFIG_RUST_INLINE_HELPERS
+          CFG_IGNORE=(
+            CONFIG_LOCALVERSION CONFIG_LOCALVERSION_AUTO
+            CONFIG_KSU CONFIG_KPROBES CONFIG_KPROBE_EVENTS
+            CONFIG_RUST_INLINE_HELPERS
+          )
+          if [ "$BUILD_PROFILE" = "debug" ]; then
+            mapfile -t DBG_SYMS < <(sed -nE 's/^(CONFIG_[A-Za-z0-9_]+)=.*/\1/p; s/^# (CONFIG_[A-Za-z0-9_]+) is not set$/\1/p' arch/arm64/configs/taoyao_debug.config)
+            PYTHONDONTWRITEBYTECODE=1 python3 scripts/checks/cfgcheck.py "arch/arm64/configs/$DEFCONFIG" out/.config \
+              --ignore "${CFG_IGNORE[@]}" "${DBG_SYMS[@]}"
+            PYTHONDONTWRITEBYTECODE=1 python3 scripts/checks/cfgcheck.py arch/arm64/configs/taoyao_debug.config out/.config \
+              --profile taoyao --ignore "${CFG_IGNORE[@]}"
+          else
+            PYTHONDONTWRITEBYTECODE=1 python3 scripts/checks/cfgcheck.py "arch/arm64/configs/$DEFCONFIG" out/.config \
+              --ignore "${CFG_IGNORE[@]}"
+          fi
 
           if [ "$KSU_VARIANT" = "SukiSU" ]; then
             grep -qx 'CONFIG_KSU=y' out/.config || { echo "Missing CONFIG_KSU=y" >&2; exit 1; }
+            grep -qx 'CONFIG_KALLSYMS_ALL=y' out/.config || { echo "Missing CONFIG_KALLSYMS_ALL=y" >&2; exit 1; }
           fi
 
           NJOBS="$(nproc)"
@@ -691,24 +734,25 @@ jobs:
           fi
 
           {
-            printf 'Linux %s, KernelSU: %s, built %s\n' "$REL" "$KSU_DESC" "$BUILD_UTC"
+            printf 'Linux %s, KernelSU: %s, profile: %s, built %s\n' "$REL" "$KSU_DESC" "$BUILD_PROFILE" "$BUILD_UTC"
             printf 'version %s, commit %s\n' "$REL_VER" "$GIT_SHA12"
           } > "$STAGE/ak3/version"
 
-          ZIPNAME="taoyao-6.12-v${REL_VER}${KSU_SUFFIX}.zip"
+          ZIPNAME="taoyao-6.12-v${REL_VER}${PROF_SUFFIX}${KSU_SUFFIX}.zip"
           (cd "$STAGE/ak3" && zip -r9q "$GITHUB_WORKSPACE/$ZIPNAME" .)
           sha256sum "$ZIPNAME" | tee "$ZIPNAME.sha256"
 
           {
-            echo "### Build Summary (\`${KSU_VARIANT}\`)"
+            echo "### Build Summary (\`${KSU_VARIANT}\`, \`${BUILD_PROFILE}\`)"
             echo "- **Kernel release**: \`${REL}\`"
+            echo "- **Build profile**: \`${BUILD_PROFILE}\`"
             echo "- **KernelSU**: \`${KSU_DESC}\`"
             echo "- **Flashable archive**: \`${ZIPNAME}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
           echo "ZIPNAME=$ZIPNAME" >> "$GITHUB_ENV"
           echo "ARTNAME=kernel-${ZIPNAME%.zip}" >> "$GITHUB_ENV"
-          echo "DBGNAME=kernel-debug-v${REL_VER}-${DBG_TAG}" >> "$GITHUB_ENV"
+          echo "DBGNAME=kernel-debug-v${REL_VER}${PROF_SUFFIX}-${DBG_TAG}" >> "$GITHUB_ENV"
           rm -rf out "$STAGE"
 
       - name: Upload flashable zip

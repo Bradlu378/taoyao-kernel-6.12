@@ -25,7 +25,7 @@ Xiaomi 12 Lite ships a frozen `msm-5.4` vendor partition (`super` / `vendor` / `
 
 - **Memory Allocation & IOMMU (`drivers/staging/android/ion`, `drivers/iommu`)**: Retains `/dev/ion` and MSM heap IDs expected by `gralloc`, CamX, and Codec2 while keeping `/dev/dma_heap/system` disabled so legacy multimedia HALs do not diverge onto incompatible allocation paths. Preserves hardware `IOMMU_CACHE` coherency and `LLCC` system cache attributes.
 - **Charging & Thermal Telemetry (`drivers/power/supply/qti_battery_charger.c`, `drivers/thermal`)**: Implements the `taoyao` PMIC GLink property map, USB-PD Unstructured VDM (`SVID 0x2717`) state machine for `/vendor/bin/batterysecret`, active E-marked cable `DR_Swap` handling, and `/sys/class/thermal/thermal_message` (`sconfig`, `boost`, `screen_state`, persistent `cdev` floor voting) for `mi_thermald`. See [`Documentation/ABI/testing/sysfs-class-qcom-battery`](Documentation/ABI/testing/sysfs-class-qcom-battery).
-- **PowerHAL Interconnect Bridge (`drivers/soc/qcom/dcvs/taoyao_perf_compat.c`)**: Exposes the `msm-5.4` `bw_hwmon` devfreq nodes (`soc:qcom,cpu-cpu-llcc-bw`, `soc:qcom,cpu-llcc-ddr-bw`) and legacy WALT sysctl knobs written by vendor `perfhal`, translating bandwidth and boost requests into Linux `6.12` `qcom-dcvs` votes and CPU PM-QoS constraints.
+- **PowerHAL Interconnect & L3 `memlat` Bridge (`drivers/soc/qcom/dcvs/taoyao_perf_compat.c`)**: Exposes the `msm-5.4` `bw_hwmon` devfreq nodes (`soc:qcom,cpu-cpu-llcc-bw`, `soc:qcom,cpu-llcc-ddr-bw`), per-cluster L3 `memlat` nodes (`/sys/devices/system/cpu/memlat/c{0,4,7}_memlat/cpu{0,4,7}-cpu-l3-lat`), and legacy WALT sysctl knobs written by vendor `perfhal`, translating bandwidth, L3 cache, and boost requests into Linux `6.12` `qcom-dcvs` (`DDR`, `LLCC`, `L3`) votes and CPU PM-QoS constraints.
 - **Dual-Layout IPAv3 & Audio FE Mapping (`techpack/dataipa`, `techpack/audio`)**: Supports both stock MIUI 13 (`ipam.uapi_stock=1`) and HyperOS / AOSP (`ipam.uapi_stock=0`) `/dev/ipa` ioctl layouts, as well as `lahaina-yupikidp-snd-card` front-end PCM numbering (`machine_dlkm.fe_num_stock`).
 - **SDE DRM & Xiaomi Display Feature (`techpack/display`)**: Translates `msm-5.4` color-processing DRM properties and 32/64-bit `/dev/mi_display/disp_feature` ioctls (`LHBM`, DC dimming, AOD doze states). See [`Documentation/ABI/testing/sysfs-class-mi-display`](Documentation/ABI/testing/sysfs-class-mi-display).
 - **Ashmem & Cgroup v1/v2 Coexistence**: Enables Rust `CONFIG_ASHMEM` for 5.4 `libcutils` clients alongside `MEMCG_V1` / `CPUSETS_V1` controllers required by vendor `cgroups.json` profiles.
@@ -59,6 +59,8 @@ export ARCH=arm64 LLVM=1 LLVM_IAS=1
 
 make O=out rustavailable
 make O=out taoyao_defconfig
+# Optional diagnostic profile (SLUB/PM/hung-task/IPC_LOGGING/WLAN tracing):
+# scripts/kconfig/merge_config.sh -m -O out out/.config arch/arm64/configs/taoyao_debug.config && make O=out olddefconfig
 
 # Run static Kconfig, Device Tree, and 5.4 UAPI ABI verification gates
 python3 scripts/checks/cfgcheck.py arch/arm64/configs/taoyao_defconfig out/.config \
