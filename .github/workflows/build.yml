@@ -24,7 +24,7 @@ on:
         type: choice
         options:
           - both
-          - SukiSU
+          - SukiSU-Full
           - none
       build_profile:
         description: 'Build profile (release = fast production config, debug = heavy diagnostic overlay)'
@@ -37,7 +37,7 @@ on:
       ksu_ref:
         description: 'Pinned SukiSU-Nova commit SHA or tag'
         required: false
-        default: '1439545f12bffe0263690ba862139b70ee5f20cf'
+        default: '5a3ec4145059ed2c4f22c70a16a28a616e104c33'
         type: string
       runner:
         description: 'Runner target (self-hosted is restricted to repository owner)'
@@ -60,7 +60,7 @@ env:
   AK3_COMMIT: 41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1
   MKDTBOIMG_TAG: android-14.0.0_r1
   KSU_REPO: https://github.com/SukiSU-Nova/SukiSU-Nova.git
-  DEFAULT_KSU_SHA: 1439545f12bffe0263690ba862139b70ee5f20cf
+  DEFAULT_KSU_SHA: 5a3ec4145059ed2c4f22c70a16a28a616e104c33
   BINDGEN_VERSION: 0.69.5
   PAHOLE_TAG: v1.30
   RUST_FALLBACK: 1.82.0
@@ -73,7 +73,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ksu_variant: ${{ fromJSON((inputs.ksu_variant == 'SukiSU' && '["SukiSU"]') || (inputs.ksu_variant == 'none' && '["none"]') || '["SukiSU","none"]') }}
+        ksu_variant: ${{ fromJSON((inputs.ksu_variant == 'none' && '["none"]') || (inputs.ksu_variant == 'SukiSU-Full' && '["SukiSU-Full"]') || '["SukiSU-Full","none"]') }}
 
     steps:
       - name: Prepare runner environment
@@ -455,13 +455,13 @@ jobs:
           fi
 
       - name: Integrate SukiSU-Nova
-        if: matrix.ksu_variant == 'SukiSU'
+        if: matrix.ksu_variant != 'none'
         run: |
           set -euo pipefail
           git init -q KernelSU
           git -C KernelSU remote add origin "$KSU_REPO"
           git -C KernelSU fetch -q --depth=1 origin "$KSU_REF"
-          git -C KernelSU checkout -q FETCH_HEAD
+          git -C KernelSU checkout -qb builtin-new FETCH_HEAD
           FULL_SHA=$(git -C KernelSU rev-parse HEAD)
           if printf '%s' "$KSU_REF" | grep -Eq '^[0-9a-f]{40}$' && [ "$FULL_SHA" != "$KSU_REF" ]; then
             echo "Fetched commit $FULL_SHA does not match pinned $KSU_REF" >&2
@@ -470,6 +470,9 @@ jobs:
           KSU_SHA=$(printf '%.8s' "$FULL_SHA")
           echo "KSU_SHA=$KSU_SHA" >> "$GITHUB_ENV"
           echo "Integrated SukiSU-Nova commit $FULL_SHA"
+
+          # Preserve DWARF debug info in ksu.o for CONFIG_GENDWARFKSYMS / BTF
+          sed -i 's/[[:space:]]-g0\([[:space:]]\|$\)/\1/g' KernelSU/kernel/Makefile
 
           ln -sfn ../KernelSU/kernel drivers/kernelsu
           grep -q 'kernelsu/' drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
@@ -511,8 +514,8 @@ jobs:
           make "${MAKE_ARGS[@]}" "$DEFCONFIG"
 
           scripts/config --file out/.config -d LOCALVERSION_AUTO
-          if [ "$KSU_VARIANT" = "SukiSU" ]; then
-            scripts/config --file out/.config -e KSU -e KPROBES -e KPROBE_EVENTS -e KALLSYMS_ALL
+          if [ "$KSU_VARIANT" = "SukiSU-Full" ]; then
+            scripts/config --file out/.config -e KSU -e KSU_SUSFS -e BBG -e KPROBES -e KPROBE_EVENTS -e KALLSYMS_ALL
           fi
           if [ "$BUILD_PROFILE" = "debug" ]; then
             KCONFIG_CONFIG=out/.config scripts/kconfig/merge_config.sh -m -O out \
@@ -530,7 +533,8 @@ jobs:
 
           CFG_IGNORE=(
             CONFIG_LOCALVERSION CONFIG_LOCALVERSION_AUTO
-            CONFIG_KSU CONFIG_KPROBES CONFIG_KPROBE_EVENTS
+            CONFIG_KSU CONFIG_KSU_SUSFS CONFIG_BBG
+            CONFIG_KPROBES CONFIG_KPROBE_EVENTS
             CONFIG_RUST_INLINE_HELPERS
           )
           if [ "$BUILD_PROFILE" = "debug" ]; then
@@ -544,14 +548,21 @@ jobs:
               --ignore "${CFG_IGNORE[@]}"
           fi
 
-          if [ "$KSU_VARIANT" = "SukiSU" ]; then
+          if [ "$KSU_VARIANT" = "none" ]; then
+            ! grep -qx 'CONFIG_KSU=y' out/.config || { echo "Unexpected CONFIG_KSU=y in clean build" >&2; exit 1; }
+            ! grep -qx 'CONFIG_KSU_SUSFS=y' out/.config || { echo "Unexpected CONFIG_KSU_SUSFS=y in clean build" >&2; exit 1; }
+            ! grep -qx 'CONFIG_BBG=y' out/.config || { echo "Unexpected CONFIG_BBG=y in clean build" >&2; exit 1; }
+          else
             grep -qx 'CONFIG_KSU=y' out/.config || { echo "Missing CONFIG_KSU=y" >&2; exit 1; }
+            grep -qx 'CONFIG_KSU_SUSFS=y' out/.config || { echo "Missing CONFIG_KSU_SUSFS=y" >&2; exit 1; }
+            grep -qx 'CONFIG_KSU_SUSFS_INLINE_HOOK=y' out/.config || { echo "Missing CONFIG_KSU_SUSFS_INLINE_HOOK=y" >&2; exit 1; }
+            grep -qx 'CONFIG_BBG=y' out/.config || { echo "Missing CONFIG_BBG=y" >&2; exit 1; }
             grep -qx 'CONFIG_KALLSYMS_ALL=y' out/.config || { echo "Missing CONFIG_KALLSYMS_ALL=y" >&2; exit 1; }
           fi
 
           NJOBS="$(nproc)"
           make -j"$NJOBS" "${MAKE_ARGS[@]}" headers
-          if [ "$KSU_VARIANT" = "SukiSU" ]; then
+          if [ "$KSU_VARIANT" != "none" ]; then
             make -j"$NJOBS" "${MAKE_ARGS[@]}" security/selinux/
           fi
 
@@ -728,9 +739,9 @@ jobs:
             KSU_SUFFIX="-noksu"
             DBG_TAG="noksu"
           else
-            KSU_DESC="SukiSU-Nova ${KSU_SHA}"
-            KSU_SUFFIX=""
-            DBG_TAG="sukisu"
+            KSU_DESC="SukiSU-Nova ${KSU_SHA} + SuSFS v2.4.0 + Baseband Guard"
+            KSU_SUFFIX="-full"
+            DBG_TAG="full"
           fi
 
           {
@@ -740,13 +751,13 @@ jobs:
 
           ZIPNAME="taoyao-6.12-v${REL_VER}${PROF_SUFFIX}${KSU_SUFFIX}.zip"
           (cd "$STAGE/ak3" && zip -r9q "$GITHUB_WORKSPACE/$ZIPNAME" .)
-          sha256sum "$ZIPNAME" | tee "$ZIPNAME.sha256"
+          unzip -tq "$ZIPNAME"
 
           {
             echo "### Build Summary (\`${KSU_VARIANT}\`, \`${BUILD_PROFILE}\`)"
             echo "- **Kernel release**: \`${REL}\`"
             echo "- **Build profile**: \`${BUILD_PROFILE}\`"
-            echo "- **KernelSU**: \`${KSU_DESC}\`"
+            echo "- **Variant**: \`${KSU_DESC}\`"
             echo "- **Flashable archive**: \`${ZIPNAME}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -759,9 +770,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ env.ARTNAME }}
-          path: |
-            ${{ env.ZIPNAME }}
-            ${{ env.ZIPNAME }}.sha256
+          path: ${{ env.ZIPNAME }}
           retention-days: 30
 
       - name: Upload debug symbols and DTBs
@@ -824,15 +833,15 @@ jobs:
           KSU_SHORT="${DEFAULT_KSU_SHA:0:8}"
 
           cd dist
+          ZIP_FULL="taoyao-6.12-v${REL_VER}-full.zip"
           ZIP_NOKSU="taoyao-6.12-v${REL_VER}-noksu.zip"
-          ZIP_STD="taoyao-6.12-v${REL_VER}.zip"
-          for f in "$ZIP_NOKSU" "${ZIP_NOKSU}.sha256" "$ZIP_STD" "${ZIP_STD}.sha256"; do
+          for f in "$ZIP_FULL" "$ZIP_NOKSU"; do
             if [ ! -s "$f" ]; then
               echo "Missing expected release asset: $f" >&2
               exit 1
             fi
+            unzip -tq "$f"
           done
-          sha256sum -c "${ZIP_NOKSU}.sha256" "${ZIP_STD}.sha256"
           cd "$GITHUB_WORKSPACE"
 
           TAG_BODY=""
@@ -845,14 +854,11 @@ jobs:
           {
             printf 'Linux `%s` (`android16-6.12` GKI LTS) release for **Xiaomi 12 Lite (`taoyao` / SM7325)** targeting unmodified `LA.UM.9.14` vendor userspace.\n\n' "$KVER"
             printf '### Package Variants\n'
-            printf -- '- **`%s`** — Clean GKI build without KernelSU. Recommended for unrooted setups or installations using **Magisk** / **APatch** (existing Magisk `boot` ramdisk patches are preserved automatically).\n' "$ZIP_NOKSU"
-            printf -- '- **`%s`** — Built with integrated **SukiSU-Nova** (`%s`). Do not combine simultaneously with Magisk in `boot`.\n\n' "$ZIP_STD" "$KSU_SHORT"
+            printf -- '- **`%s`** — **SukiSU-Nova Full** build with integrated **SukiSU-Nova** (`%s`), **SuSFS v2.4.0** compile-time inline hooks, and **Baseband Guard** LSM partition protection. Do not combine simultaneously with Magisk in `boot`.\n' "$ZIP_FULL" "$KSU_SHORT"
+            printf -- '- **`%s`** — **Non-SukiSU** clean GKI kernel without KernelSU, SuSFS, or Baseband Guard. Recommended for unrooted installations or setups using **Magisk** / **APatch** (existing Magisk `boot` ramdisk patches are preserved automatically).\n\n' "$ZIP_NOKSU"
             if [ -n "$TAG_BODY" ]; then
               printf '%s\n\n' "$TAG_BODY"
             fi
-            printf '### SHA-256 Checksums\n```text\n'
-            cat "dist/${ZIP_NOKSU}.sha256" "dist/${ZIP_STD}.sha256"
-            printf '```\n\n'
             printf '### Support Development\n'
             printf 'Engineered by **MeruDevTools** (lead: `Meru_ii`) — [Support on Boosty](https://boosty.to/meru_ii)\n'
           } > "$NOTES_FILE"
@@ -860,16 +866,16 @@ jobs:
           TITLE="Linux ${KVER} LTS — ${TAG_NAME}"
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" \
-              "dist/${ZIP_NOKSU}" "dist/${ZIP_NOKSU}.sha256" \
-              "dist/${ZIP_STD}" "dist/${ZIP_STD}.sha256" --clobber
+              "dist/${ZIP_FULL}" \
+              "dist/${ZIP_NOKSU}" --clobber
             gh release edit "$TAG_NAME" \
               --target "$GITHUB_SHA" \
               --title "$TITLE" \
               --notes-file "$NOTES_FILE"
           else
             gh release create "$TAG_NAME" \
-              "dist/${ZIP_NOKSU}" "dist/${ZIP_NOKSU}.sha256" \
-              "dist/${ZIP_STD}" "dist/${ZIP_STD}.sha256" \
+              "dist/${ZIP_FULL}" \
+              "dist/${ZIP_NOKSU}" \
               --verify-tag \
               --target "$GITHUB_SHA" \
               --title "$TITLE" \

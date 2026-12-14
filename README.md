@@ -18,6 +18,7 @@ Linux `6.12` (`android16-6.12` GKI LTS) kernel source tree for **Xiaomi 12 Lite 
 | **Power & Type-C** | `qti_battery_charger`, `qti_pmic_glink`, `ucsi_qti_glink`, `dwc3-msm` | ADSP PMIC GLink transport, Xiaomi 67W USB-PD PPS + `SVID 0x2717` UVDM authentication (`batterysecret`), UCSI Type-C role/altmode control, `mi_thermal_interface` |
 | **Audio & Sensors** | `machine_dlkm`, `bolero_cdc_dlkm`, `wcd937x_dlkm`, `tfa98xx_dlkm`, `us_prox_iio` | QGKI ALSA/compress offload ABI, WCD937x SoundWire codec, dual NXP TFA9874/TFA9873 SmartPA (`0x34`/`0x35`), Elliptic Labs ultrasound proximity |
 | **Connectivity** | `ipam`, `rmnet_*`, `icnss2`, `wlan`, `btpower`, `nfc_i2c` | IPAv3 v4.11 (`rmnet_ctl`/`rmnet_shs`/`rmnet_offload`), WCN6750 (`qcacld-3.0`), Slimbus/HS-UART Bluetooth, NXP SN100U NFC/eSE |
+| **Security & Hardening** | `selinux`, `baseband_guard`, `susfs` | Optional Baseband Guard LSM (`CONFIG_BBG=y`) protecting radio/calibration/bootloader partitions from untrusted root writes, optional compile-time SuSFS v2.4.0 inline hooks (`CONFIG_KSU_SUSFS=y`) |
 
 ## `LA.UM.9.14` Vendor ABI Compatibility
 
@@ -32,10 +33,10 @@ Xiaomi 12 Lite ships a frozen `msm-5.4` vendor partition (`super` / `vendor` / `
 
 ## Supported ROMs & Flashable Packages
 
-Release archives are built in two variants:
+Release archives are published in two clean variants:
 
-- **`taoyao-6.12-vX.Y.zip`**: Built with integrated **SukiSU-Nova** (`CONFIG_KSU=y`). Intended for setups without Magisk/APatch in `boot`.
-- **`taoyao-6.12-vX.Y-noksu.zip`**: Clean GKI kernel without KernelSU. Recommended for unrooted installations or setups using **Magisk** / **APatch** (existing Magisk ramdisk patches in `boot` are preserved automatically during installation).
+- **`taoyao-6.12-vX.Y-full.zip`**: **SukiSU-Nova Full** build with integrated **SukiSU-Nova** (`CONFIG_KSU=y`), **SuSFS v2.4.0** compile-time inline hooks (`CONFIG_KSU_SUSFS=y`), and **Baseband Guard** LSM partition protection (`CONFIG_BBG=y`). Intended for setups without Magisk/APatch in `boot`.
+- **`taoyao-6.12-vX.Y-noksu.zip`**: **Non-SukiSU** clean GKI kernel without KernelSU, SuSFS, or Baseband Guard. Recommended for unrooted installations or setups using **Magisk** / **APatch** (existing Magisk ramdisk patches in `boot` are preserved automatically during installation).
 
 Verified across:
 - **Stock Xiaomi HyperOS & MIUI** (`EROFS` / `EXT4` `super`, `mi_ext` overlays)
