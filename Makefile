@@ -1180,8 +1180,16 @@ quiet_cmd_headers_install = INSTALL $(INSTALL_HDR_PATH)/include
 	$(hdr-prefix)usr/include $(INSTALL_HDR_PATH);
 
 PHONY += headers_install
+ifeq ($(TAOYAO_VENDOR_UAPI):$(SRCARCH):$(KBUILD_EXTMOD),1:arm64:)
+# Export the UAPI expected by the taoyao Android vendor build.
+headers_install:
+	$(Q)mkdir -p "$(INSTALL_HDR_PATH)"
+	$(Q)tar -xzf "$(srctree)/include/vendor-uapi-5.4.tar.gz" \
+		-C "$(INSTALL_HDR_PATH)" --strip-components=1
+else
 headers_install: headers
 	$(call cmd,headers_install)
+endif
 
 headers:
 ifeq ($(KBUILD_EXTMOD),)
