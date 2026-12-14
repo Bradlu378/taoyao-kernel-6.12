@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: GPL-2.0-only
+menu "Baseband Guard LSM"
+
+config BBG
+	bool "Baseband Guard block partition write protection"
+	depends on SECURITY && BLOCK
+	default n
+	help
+	  Protect critical device and radio calibration block partitions
+	  (modemst1, modemst2, fsg, fsc, persist, bootloader, etc.) against
+	  unauthorized writes, attribute changes, or destructive ioctls from
+	  processes running in or spawned from untrusted root domains
+	  (su, ksu, magisk).
+
+	  To activate at boot, include "baseband_guard" in CONFIG_LSM
+	  (placed after "selinux").
+
+config BBG_BLOCK_BOOT
+	bool "Also block writes to boot partitions from root domains"
+	depends on BBG
+	default n
+	help
+	  Block untrusted root processes from writing to boot, init_boot,
+	  vendor_boot, and vendor_kernel_boot partitions inside Android.
+	  Leave disabled if you flash kernels or root updates from Android.
+
+config BBG_BLOCK_RECOVERY
+	bool "Also block writes to recovery partition from root domains"
+	depends on BBG
+	default n
+	help
+	  Block untrusted root processes from writing to the recovery
+	  partition inside Android.
+
+endmenu
