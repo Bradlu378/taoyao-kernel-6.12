@@ -871,7 +871,7 @@ out:
 
 static void calculate_sampling_stats(void)
 {
-	int i, grp, cpu, level = 0;
+	int i, grp, cpu;
 	unsigned long flags;
 	struct cpu_stats *stats;
 	struct cpu_ctrs *delta;
@@ -882,32 +882,29 @@ static void calculate_sampling_stats(void)
 	update_us = ktime_us_delta(now, memlat_data->last_update_ts);
 	memlat_data->last_update_ts = now;
 
-	local_irq_save(flags);
 	for_each_possible_cpu(cpu) {
-		stats = per_cpu(sampling_stats, cpu);
-		if (level == 0)
-			spin_lock(&stats->ctrs_lock);
-		else
-			spin_lock_nested(&stats->ctrs_lock, level);
-		level++;
-	}
+		struct cpu_ctrs curr_snap;
 
-	for_each_possible_cpu(cpu) {
 		stats = per_cpu(sampling_stats, cpu);
 		delta = &stats->delta;
+
+		spin_lock_irqsave(&stats->ctrs_lock, flags);
 		/* use update_us and now to synchronize idle cpus */
 		if (stats->idle_sample) {
 			delta_us = update_us;
 			stats->last_sample_ts = now;
 		} else {
 			delta_us = ktime_us_delta(stats->sample_ts,
-							stats->last_sample_ts);
+						  stats->last_sample_ts);
 			stats->last_sample_ts = stats->sample_ts;
 		}
+		curr_snap = stats->curr;
+		spin_unlock_irqrestore(&stats->ctrs_lock, flags);
+
 		for (i = 0; i < NUM_COMMON_EVS; i++) {
 			if (!memlat_data->common_ev_ids[i])
 				continue;
-			delta->common_ctrs[i] = stats->curr.common_ctrs[i] -
+			delta->common_ctrs[i] = curr_snap.common_ctrs[i] -
 						stats->prev.common_ctrs[i];
 		}
 
@@ -919,10 +916,11 @@ static void calculate_sampling_stats(void)
 				if (!memlat_grp->grp_ev_ids[i])
 					continue;
 				delta->grp_ctrs[grp][i] =
-					    stats->curr.grp_ctrs[grp][i] -
+					    curr_snap.grp_ctrs[grp][i] -
 					    stats->prev.grp_ctrs[grp][i];
 			}
 		}
+		stats->prev = curr_snap;
 
 		stats->freq_mhz = delta_us > 0 ?
 				  div64_u64(delta->common_ctrs[CYC_IDX], delta_us) : 0;
@@ -969,16 +967,8 @@ static void calculate_sampling_stats(void)
 					stats->freq_mhz, stats->be_stall_pct,
 					stats->wb_pct[grp], stats->ipm[grp],
 					stats->fe_stall_pct);
-
 		}
-		memcpy(&stats->prev, &stats->curr, sizeof(stats->curr));
 	}
-
-	for_each_possible_cpu(cpu) {
-		stats = per_cpu(sampling_stats, cpu);
-		spin_unlock(&stats->ctrs_lock);
-	}
-	local_irq_restore(flags);
 }
 
 static inline void set_higher_freq(int *max_cpu, int cpu, u32 *max_cpufreq,
@@ -1135,6 +1125,8 @@ static void memlat_update_work(struct work_struct *work)
 	if (!memlat_data->sampling_enabled)
 		return;
 
+	calculate_sampling_stats();
+
 	/* aggregate mons to calculate max freq per memlat_group */
 	for (grp = 0; grp < MAX_MEMLAT_GRPS; grp++) {
 		memlat_grp = memlat_data->groups[grp];
@@ -1177,8 +1169,7 @@ static void memlat_update_work(struct work_struct *work)
 static enum hrtimer_restart memlat_hrtimer_handler(struct hrtimer *timer)
 {
 	if (memlat_data->sampling_enabled)
-		calculate_sampling_stats();
-	queue_work(memlat_data->memlat_wq, &memlat_data->work);
+		queue_work(memlat_data->memlat_wq, &memlat_data->work);
 
 	return HRTIMER_NORESTART;
 }

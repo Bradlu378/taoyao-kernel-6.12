@@ -100,7 +100,7 @@ static const struct taoyao_l3_memlat_ops *tpc_l3_ops;
 static struct ctl_table_header *tpc_sysctl;
 static struct kobject *tpc_kobj;
 static struct kobject *tpc_memlat_kobj;
-static struct pm_qos_request tpc_hyst_qos;
+static struct dev_pm_qos_request tpc_cpu_hyst_qos[NR_CPUS];
 static bool tpc_hyst_qos_inited;
 static bool tpc_l3_voter;
 static u32 tpc_l3_floor_khz;
@@ -882,6 +882,41 @@ static int tpc_prefer_spread_handler(const struct ctl_table *table, int write,
 	return 0;
 }
 
+static void tpc_update_busy_hyst_qos_locked(void)
+{
+	unsigned int enable_cpus;
+	bool hyst_active;
+	int cpu;
+
+	lockdep_assert_held(&tpc_lock);
+
+	if (!tpc_hyst_qos_inited)
+		return;
+
+	hyst_active = READ_ONCE(tpc_sched_busy_hyst_ns) > 0;
+	enable_cpus = (unsigned int)READ_ONCE(tpc_sched_busy_hyst_enable_cpus);
+
+	for_each_possible_cpu(cpu) {
+		struct dev_pm_qos_request *req = &tpc_cpu_hyst_qos[cpu];
+		bool want = hyst_active &&
+			    cpu < BITS_PER_TYPE(unsigned int) &&
+			    (enable_cpus & BIT(cpu));
+		s32 lat = want ? TPC_BUSY_HYST_LAT_US :
+				 PM_QOS_RESUME_LATENCY_NO_CONSTRAINT;
+
+		if (dev_pm_qos_request_active(req)) {
+			dev_pm_qos_update_request(req, lat);
+		} else if (want) {
+			struct device *cpu_dev = get_cpu_device(cpu);
+
+			if (cpu_dev)
+				dev_pm_qos_add_request(cpu_dev, req,
+						       DEV_PM_QOS_RESUME_LATENCY,
+						       lat);
+		}
+	}
+}
+
 static int tpc_busy_hyst_handler(const struct ctl_table *table, int write,
 				 void *buffer, size_t *lenp, loff_t *ppos)
 {
@@ -891,10 +926,7 @@ static int tpc_busy_hyst_handler(const struct ctl_table *table, int write,
 		return ret;
 
 	mutex_lock(&tpc_lock);
-	if (tpc_hyst_qos_inited)
-		cpu_latency_qos_update_request(&tpc_hyst_qos,
-			READ_ONCE(tpc_sched_busy_hyst_ns) > 0 ?
-			TPC_BUSY_HYST_LAT_US : PM_QOS_DEFAULT_VALUE);
+	tpc_update_busy_hyst_qos_locked();
 	mutex_unlock(&tpc_lock);
 	return 0;
 }
@@ -990,8 +1022,15 @@ static struct ctl_table tpc_walt_table[] = {
 		.extra1		= SYSCTL_ZERO,
 		.extra2		= (void *)&tpc_ns_per_sec,
 	},
-	TPC_INT("sched_busy_hysteresis_enable_cpus",
-		tpc_sched_busy_hyst_enable_cpus, SYSCTL_ZERO, &tpc_255),
+	{
+		.procname	= "sched_busy_hysteresis_enable_cpus",
+		.data		= &tpc_sched_busy_hyst_enable_cpus,
+		.maxlen		= sizeof(int),
+		.mode		= 0644,
+		.proc_handler	= tpc_busy_hyst_handler,
+		.extra1		= SYSCTL_ZERO,
+		.extra2		= (void *)&tpc_255,
+	},
 	TPC_INT("sched_min_task_util_for_boost",
 		tpc_sched_min_task_util_for_boost, SYSCTL_ZERO,
 		SYSCTL_ONE_THOUSAND),
@@ -1236,13 +1275,23 @@ static bool __init tpc_dt_has_node(void)
 static int __init tpc_init(void)
 {
 	struct ctl_table_header *hdr;
-	int ret;
+	int cpu, ret;
 
 	if (!tpc_dt_has_node())
 		return 0;
 
-	cpu_latency_qos_add_request(&tpc_hyst_qos, PM_QOS_DEFAULT_VALUE);
+	for_each_possible_cpu(cpu) {
+		struct device *cpu_dev = get_cpu_device(cpu);
+
+		if (cpu_dev)
+			dev_pm_qos_add_request(cpu_dev, &tpc_cpu_hyst_qos[cpu],
+					       DEV_PM_QOS_RESUME_LATENCY,
+					       PM_QOS_RESUME_LATENCY_NO_CONSTRAINT);
+	}
+	mutex_lock(&tpc_lock);
 	tpc_hyst_qos_inited = true;
+	tpc_update_busy_hyst_qos_locked();
+	mutex_unlock(&tpc_lock);
 
 	tpc_init_l3_sysfs();
 

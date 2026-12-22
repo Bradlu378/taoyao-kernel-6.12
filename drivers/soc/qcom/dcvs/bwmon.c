@@ -31,7 +31,6 @@
 
 static LIST_HEAD(hwmon_list);
 static DEFINE_SPINLOCK(list_lock);
-static DEFINE_SPINLOCK(sample_irq_lock);
 static DEFINE_SPINLOCK(mon_irq_lock);
 static DEFINE_MUTEX(bwmon_lock);
 static struct workqueue_struct *bwmon_wq;
@@ -700,7 +699,7 @@ static unsigned long get_bw_and_set_irq(struct hwmon_node *node,
 	ktime_t ts;
 	unsigned int ms = 0;
 
-	spin_lock_irqsave(&sample_irq_lock, flags);
+	spin_lock_irqsave(&node->sample_irq_lock, flags);
 
 	io_percent = READ_ONCE(node->io_percent);
 	if (node->use_low_power_io_percent)
@@ -762,7 +761,7 @@ static unsigned long get_bw_and_set_irq(struct hwmon_node *node,
 		node->bypass_max_freq = true;
 	else
 		node->bypass_max_freq = false;
-	spin_unlock_irqrestore(&sample_irq_lock, flags);
+	spin_unlock_irqrestore(&node->sample_irq_lock, flags);
 
 	adj_mbps = req_mbps + node->guard_band_mbps;
 
@@ -1108,6 +1107,7 @@ static int configure_hwmon_node(struct bw_hwmon *hwmon)
 
 	mutex_init(&node->mon_lock);
 	mutex_init(&node->update_lock);
+	spin_lock_init(&node->sample_irq_lock);
 	spin_lock_irqsave(&list_lock, flags);
 	list_add_tail(&node->list, &hwmon_list);
 	spin_unlock_irqrestore(&list_lock, flags);
@@ -1275,11 +1275,13 @@ static void mon_glb_irq_enable(struct bwmon *m)
 static __always_inline
 void mon_irq_enable(struct bwmon *m, enum mon_reg_type type)
 {
+	bool lock_global = m->spec && m->spec->has_global_base;
 	u32 val, zone_mask;
 
 	zone_mask = m->hw.down_wake_mbps ? (BIT(1) | BIT(3)) : BIT(3);
 
-	spin_lock(&mon_irq_lock);
+	if (lock_global)
+		spin_lock(&mon_irq_lock);
 	switch (type) {
 	case MON1:
 		mon_glb_irq_enable(m);
@@ -1301,7 +1303,8 @@ void mon_irq_enable(struct bwmon *m, enum mon_reg_type type)
 		writel_relaxed(val, MON3_INT_EN(m));
 		break;
 	}
-	spin_unlock(&mon_irq_lock);
+	if (lock_global)
+		spin_unlock(&mon_irq_lock);
 	/*
 	 * make sure irq enable complete for local and global
 	 * to avoid race with other monitor calls
@@ -1321,9 +1324,11 @@ static void mon_glb_irq_disable(struct bwmon *m)
 static __always_inline
 void mon_irq_disable(struct bwmon *m, enum mon_reg_type type)
 {
+	bool lock_global = m->spec && m->spec->has_global_base;
 	u32 val;
 
-	spin_lock(&mon_irq_lock);
+	if (lock_global)
+		spin_lock(&mon_irq_lock);
 
 	switch (type) {
 	case MON1:
@@ -1344,7 +1349,8 @@ void mon_irq_disable(struct bwmon *m, enum mon_reg_type type)
 		writel_relaxed(val, MON3_INT_EN(m));
 		break;
 	}
-	spin_unlock(&mon_irq_lock);
+	if (lock_global)
+		spin_unlock(&mon_irq_lock);
 	/*
 	 * make sure irq disable complete for local and global
 	 * to avoid race with other monitor calls
@@ -1780,10 +1786,10 @@ __bwmon_intr_handler(int irq, void *dev, enum mon_reg_type type)
 	 * race with get_zone(), which reads m->intr_status while holding
 	 * the same lock from the workqueue path.
 	 */
-	spin_lock_irqsave(&sample_irq_lock, flags);
+	spin_lock_irqsave(&m->hw.node->sample_irq_lock, flags);
 	m->intr_status = intr_status;
 	wake = __bw_hwmon_sample_end(&m->hw);
-	spin_unlock_irqrestore(&sample_irq_lock, flags);
+	spin_unlock_irqrestore(&m->hw.node->sample_irq_lock, flags);
 
 	if (wake > 0)
 		return IRQ_WAKE_THREAD;
@@ -2402,11 +2408,11 @@ static int bwmon_taoyao_tunable(enum dcvs_hw_type hw, enum taoyao_bw_tunable id,
 			goto out_unlock;
 		}
 		if (set) {
-			spin_lock(&sample_irq_lock);
+			spin_lock(&node->sample_irq_lock);
 			v = clamp(*val, lo, hi);
 			WRITE_ONCE(*field, v);
 			*val = v;
-			spin_unlock(&sample_irq_lock);
+			spin_unlock(&node->sample_irq_lock);
 			if (node->hw->is_active && bwmon_wq)
 				queue_work(bwmon_wq, &node->hw->work);
 		} else {
@@ -2433,14 +2439,14 @@ static int bwmon_taoyao_mbps_zones(enum dcvs_hw_type hw, u32 *zones, bool set)
 	list_for_each_entry(node, &hwmon_list, list) {
 		if (node->hw->dcvs_hw != hw)
 			continue;
-		spin_lock(&sample_irq_lock);
+		spin_lock(&node->sample_irq_lock);
 		if (set)
 			memcpy(node->mbps_zones, zones,
 			       sizeof(node->mbps_zones));
 		else
 			memcpy(zones, node->mbps_zones,
 			       sizeof(node->mbps_zones));
-		spin_unlock(&sample_irq_lock);
+		spin_unlock(&node->sample_irq_lock);
 		if (set && node->hw->is_active && bwmon_wq)
 			queue_work(bwmon_wq, &node->hw->work);
 		ret = 0;

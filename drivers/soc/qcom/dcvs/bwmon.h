@@ -8,6 +8,7 @@
 #define _QCOM_BWMON_H
 
 #include <linux/kernel.h>
+#include <linux/spinlock.h>
 #include <soc/qcom/dcvs.h>
 
 #define NUM_MBPS_ZONES		10
@@ -167,6 +168,7 @@ struct hwmon_node {
 	struct kobject		kobj;
 	struct mutex		mon_lock;
 	struct mutex		update_lock;
+	spinlock_t		sample_irq_lock;
 };
 
 /* BWMON register offsets */
