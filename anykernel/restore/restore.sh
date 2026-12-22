@@ -137,10 +137,13 @@ else
 fi;
 [ "$DEV_OK" -eq 1 ] || rz_fail_clean "!! This restore zip is for taoyao, not this phone (${CUR_DEV:-unknown}).";
 
-# Verify bootloader is unlocked
-VBS=""; VDS="";
+# Verify bootloader is unlocked (warn only in booted Android where SuSFS/PlayIntegrity spoofs green/locked)
+VBS=""; VDS=""; BOOT_DONE="";
 BC_FILE="${TY_PROC_BOOTCONFIG:-/proc/bootconfig}";
 CL_FILE="${TY_PROC_CMDLINE:-/proc/cmdline}";
+if command -v getprop >/dev/null 2>&1 && [ -z "${TY_TEST_DEVICE:-}" ] && [ -z "${TY_PROC_BOOTCONFIG:-}" ] && [ -z "${TY_PROC_CMDLINE:-}" ]; then
+  BOOT_DONE=$(getprop sys.boot_completed 2>/dev/null | tr -d '\r');
+fi;
 if [ -r "$BC_FILE" ]; then
   VBS=$(sed -n 's/^androidboot\.verifiedbootstate[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$BC_FILE" | head -n 1);
   VDS=$(sed -n 's/^androidboot\.vbmeta\.device_state[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$BC_FILE" | head -n 1);
@@ -154,10 +157,22 @@ if [ -r "$CL_FILE" ]; then
   done;
 fi;
 case "$VBS" in
-  green|yellow|red) rz_fail_clean "!! The bootloader is LOCKED (verifiedbootstate=$VBS).";;
+  green|yellow|red)
+    if [ "$BOOT_DONE" = "1" ]; then
+      rz_out "! Note: Booted Android reports verifiedbootstate=$VBS (likely spoofed); proceeding.";
+    else
+      rz_fail_clean "!! The bootloader is LOCKED (verifiedbootstate=$VBS).";
+    fi;
+    ;;
 esac;
 case "$VDS" in
-  locked) rz_fail_clean "!! The bootloader is LOCKED (vbmeta.device_state=$VDS).";;
+  locked)
+    if [ "$BOOT_DONE" = "1" ]; then
+      rz_out "! Note: Booted Android reports vbmeta.device_state=$VDS (likely spoofed); proceeding.";
+    else
+      rz_fail_clean "!! The bootloader is LOCKED (vbmeta.device_state=$VDS).";
+    fi;
+    ;;
 esac;
 
 DEV_BOOT=$(rz_find_part "boot${RSLOT}") || rz_fail_clean "!! Could not find boot${RSLOT}.";
