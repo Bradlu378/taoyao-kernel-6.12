@@ -20,7 +20,7 @@ SOFT_EXCLUDE = [
     "kheaders.ko", "efivarfs.ko", "open-dice.ko", "pretimeout_dump.ko",
     "pstore_blk.ko", "pstore_zone.ko", "snd-hda-codec-hdmi.ko",
     "snd-soc-audio-graph-card.ko", "snd-soc-simple-card-utils.ko",
-    "gnss.ko", "cctrng.ko", "*_test.ko", "*-test.ko", "lvstest.ko",
+    "gnss.ko", "cctrng.ko", "rust_binder.ko", "*_test.ko", "*-test.ko", "lvstest.ko",
 ]
 
 # Optional on-demand modules shipped in lib/modules/<release>/ without first-stage
@@ -45,7 +45,7 @@ REQUIRED_MODULES = [
     "focaltech_touch", "dwc3-msm", "phy-msm-ssusb-qmp", "phy-msm-snps-hs",
     "adsp_loader_dlkm", "cdsp-loader", "qti_pmic_glink",
     "qti_battery_charger_main", "qcom-dcvs", "bwmon", "videocc-sc7280",
-    "qnoc-yupik", "msm-vidc", "qrtr", "ion_core", "msm_ion_heaps",
+    "qnoc-yupik", "msm-vidc", "qrtr", "ion_core", "msm_ion_heaps", "zram",
 ]
 
 # QMI clients open AF_QIPCRTR sockets dynamically via sock_create_kern(), so
