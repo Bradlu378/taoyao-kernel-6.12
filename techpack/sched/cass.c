@@ -199,6 +199,7 @@ static bool cass_sustained(void)
 struct cass_cpu_cand {
 	int cpu;
 	unsigned int exit_lat;
+	bool preemptible;
 	unsigned long cap;
 	unsigned long cap_max;
 	unsigned long cap_no_therm;
@@ -235,6 +236,9 @@ static inline bool cass_idle_cpu(int cpu, struct task_struct *p)
 {
 	struct rq *rq = cpu_rq(cpu);
 	unsigned int runnable;
+
+	if (cpu_busy_with_softirqs(cpu))
+		return false;
 
 	if (available_idle_cpu(cpu))
 		return true;
@@ -305,11 +309,16 @@ static inline bool cass_prime_cpu(const struct cass_cpu_cand *c)
 /* Returns true if @a is a better CPU than @b */
 static bool cass_cpu_better(const struct cass_cpu_cand *a,
 			    const struct cass_cpu_cand *b, unsigned long p_util,
-			    int this_cpu, int prev_cpu, bool sync, bool small)
+			    int this_cpu, int prev_cpu, bool sync, bool small,
+			    bool rt)
 {
 #define cass_cmp(a, b) ({ res = (a) - (b); })
 #define cass_eq(a, b) ({ res = (a) == (b); })
 	long res;
+
+	/* Prefer a CPU that @p can immediately preempt over one blocked by higher-prio RT */
+	if (rt && cass_cmp(a->preemptible, b->preemptible))
+		goto done;
 
 	/* Prefer the CPU that's not overloaded */
 	if (cass_cmp(b->eff_util / b->cap_max, a->eff_util / a->cap_max))
@@ -329,8 +338,13 @@ static bool cass_cpu_better(const struct cass_cpu_cand *a,
 	if (cass_cmp(!!a->exit_lat, !!b->exit_lat))
 		goto done;
 
-	/* Prefer the CPU that isn't the single fastest one in the system */
-	if (cass_cmp(cass_prime_cpu(b), cass_prime_cpu(a)))
+	/*
+	 * Keep prime in reserve when small placement is requested or when
+	 * comparing against another big (Gold) CPU, while allowing !small
+	 * tasks to take an idle prime CPU ahead of Silver when Gold is busy.
+	 */
+	if ((small || min(a->cap_orig, b->cap_orig) > arch_scale_cpu_capacity(0)) &&
+	    cass_cmp(cass_prime_cpu(b), cass_prime_cpu(a)))
 		goto done;
 
 	/* Prefer the smaller idle CPU for a task that fits it, sync wakes aside */
@@ -338,6 +352,10 @@ static bool cass_cpu_better(const struct cass_cpu_cand *a,
 	    cass_fits(p_util, a->cpu) &&
 	    !(sync && (a->cpu == this_cpu || b->cpu == this_cpu)) &&
 	    cass_cmp(b->cap_orig, a->cap_orig))
+		goto done;
+
+	/* Prefer a higher-capacity idle CPU for latency-sensitive / foreground tasks */
+	if (!small && a->exit_lat && b->exit_lat && cass_cmp(a->cap, b->cap))
 		goto done;
 
 	/* Keep cache-hot prev_cpu over an equal-capacity idle sibling on PELT noise */
@@ -480,13 +498,11 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync,
 			if (has_idle)
 				continue;
 
-			/* Avoid placing an RT task onto a busy CPU it cannot preempt */
-			if (rt && best->cpu >= 0 &&
-			    READ_ONCE(rq->rt.highest_prio.curr) <= p->prio)
-				continue;
-
 			curr->exit_lat = 0;
 		}
+
+		curr->preemptible = !rt || curr->exit_lat > 0 ||
+				    READ_ONCE(rq->rt.highest_prio.curr) > p->prio;
 
 		cass_cpu_util(curr, p, this_cpu, sync, rt);
 
@@ -497,7 +513,8 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync,
 		curr->util = curr->util * SCHED_CAPACITY_SCALE / curr->cap_no_therm;
 
 		if (best == curr ||
-		    cass_cpu_better(curr, best, fit_util, this_cpu, prev_cpu, sync, small)) {
+		    cass_cpu_better(curr, best, fit_util, this_cpu, prev_cpu,
+				    sync, small, rt)) {
 			best = curr;
 			cidx ^= 1;
 		}
