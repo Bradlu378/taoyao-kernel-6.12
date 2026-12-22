@@ -835,6 +835,9 @@ int icnss_debugfs_create(struct icnss_priv *priv)
 	int ret = 0;
 	struct dentry *root_dentry;
 
+	if (!IS_ENABLED(CONFIG_DEBUG_FS))
+		return 0;
+
 	root_dentry = debugfs_create_dir("icnss", NULL);
 
 	if (IS_ERR(root_dentry)) {
@@ -863,6 +866,9 @@ int icnss_debugfs_create(struct icnss_priv *priv)
 {
 	int ret = 0;
 	struct dentry *root_dentry;
+
+	if (!IS_ENABLED(CONFIG_DEBUG_FS))
+		return 0;
 
 	root_dentry = debugfs_create_dir("icnss", NULL);
 

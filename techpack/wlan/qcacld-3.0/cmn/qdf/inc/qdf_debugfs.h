@@ -386,9 +386,10 @@ static inline void qdf_debugfs_create_atomic(const char *name,
 {
 }
 
-static inline qdf_dentry_t debugfs_create_string(const char *name,
-						 uint16_t mode,
-						 qdf_dentry_t parent, char *str)
+static inline qdf_dentry_t qdf_debugfs_create_string(const char *name,
+						     uint16_t mode,
+						     qdf_dentry_t parent,
+						     char *str)
 {
 	return NULL;
 }

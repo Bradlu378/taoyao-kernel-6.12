@@ -3008,6 +3008,7 @@ static void icnss_driver_event_work(struct work_struct *work)
 		default:
 			icnss_pr_err("Invalid Event type: %d", event->type);
 			kfree(event);
+			spin_lock_irqsave(&priv->event_lock, flags);
 			continue;
 		}
 
@@ -3074,6 +3075,7 @@ static void icnss_soc_wake_msg_work(struct work_struct *work)
 		default:
 			icnss_pr_err("Invalid Event type: %d", event->type);
 			kfree(event);
+			spin_lock_irqsave(&priv->soc_wake_msg_lock, flags);
 			continue;
 		}
 
@@ -4117,6 +4119,7 @@ int icnss_thermal_cdev_register(struct device *dev, unsigned long max_state,
 
 		if (!dev_node) {
 			icnss_pr_err("Failed to get cooling device node\n");
+			kfree(icnss_tcdev);
 			return -EINVAL;
 		}
 	}
@@ -4129,9 +4132,10 @@ int icnss_thermal_cdev_register(struct device *dev, unsigned long max_state,
 						cdev_node_name, icnss_tcdev,
 						&icnss_cooling_ops);
 		if (IS_ERR_OR_NULL(icnss_tcdev->tcdev)) {
-			ret = PTR_ERR(icnss_tcdev->tcdev);
+			ret = PTR_ERR(icnss_tcdev->tcdev) ?: -EINVAL;
 			icnss_pr_err("Cooling device register failed: %d, for cdev id %d\n",
 				     ret, icnss_tcdev->tcdev_id);
+			kfree(icnss_tcdev);
 		} else {
 			icnss_pr_dbg("Cooling device registered for cdev id %d",
 				     icnss_tcdev->tcdev_id);
@@ -4140,9 +4144,11 @@ int icnss_thermal_cdev_register(struct device *dev, unsigned long max_state,
 		}
 	} else {
 		icnss_pr_dbg("Cooling device registration not supported");
+		kfree(icnss_tcdev);
 		ret = -EOPNOTSUPP;
 	}
 
+	of_node_put(dev_node);
 	return ret;
 }
 EXPORT_SYMBOL(icnss_thermal_cdev_register);
@@ -6869,7 +6875,8 @@ static int icnss_probe(struct platform_device *pdev)
 	mutex_init(&priv->tcdev_lock);
 	mutex_init(&priv->wpss_lock);
 
-	priv->event_wq = alloc_workqueue("icnss_driver_event", WQ_UNBOUND, 1);
+	priv->event_wq = alloc_workqueue("icnss_driver_event",
+					 WQ_UNBOUND | WQ_HIGHPRI, 1);
 	if (!priv->event_wq) {
 		icnss_pr_err("Workqueue creation failed\n");
 		ret = -EFAULT;

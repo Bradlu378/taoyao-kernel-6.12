@@ -1754,6 +1754,10 @@ struct kobject *pld_get_wifi_kobj(struct device *dev)
 	struct kobject *wifi_kobj = NULL;
 
 	wifi_kobj = pld_pcie_get_wifi_kobj(dev);
+#if defined(CONFIG_PLD_SNOC_ICNSS2) || defined(CONFIG_PLD_IPCI_ICNSS)
+	if (!wifi_kobj)
+		wifi_kobj = icnss_get_wifi_kobj(dev);
+#endif
 
 	return wifi_kobj;
 }

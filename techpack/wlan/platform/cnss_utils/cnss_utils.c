@@ -563,6 +563,9 @@ static int cnss_utils_debugfs_create(struct cnss_utils_priv *priv)
 	int ret = 0;
 	struct dentry *root_dentry;
 
+	if (!IS_ENABLED(CONFIG_DEBUG_FS))
+		return 0;
+
 	root_dentry = debugfs_create_dir("cnss_utils", NULL);
 
 	if (IS_ERR(root_dentry)) {
