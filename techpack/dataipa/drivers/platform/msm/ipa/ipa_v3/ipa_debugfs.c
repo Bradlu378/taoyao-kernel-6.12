@@ -4853,9 +4853,15 @@ fail:
 EXPORT_SYMBOL(ipa3_eth_debugfs_add_node);
 
 #else /* !CONFIG_DEBUG_FS */
+#include "ipa_i.h"
 #define INVALID_NO_OF_CHAR (-1)
 void ipa3_debugfs_init(void) {}
 void ipa3_debugfs_remove(void) {}
+struct dentry *ipa_debugfs_get_root(void)
+{
+	return NULL;
+}
+EXPORT_SYMBOL(ipa_debugfs_get_root);
 int _ipa_read_ep_reg_v3_0(char *buf, int max_len, int pipe)
 {
 	return INVALID_NO_OF_CHAR;
@@ -4865,5 +4871,8 @@ int _ipa_read_ep_reg_v4_0(char *buf, int max_len, int pipe)
 	return INVALID_NO_OF_CHAR;
 }
 void ipa3_eth_debugfs_init(void) {}
+EXPORT_SYMBOL(ipa3_eth_debugfs_init);
 void ipa3_eth_debugfs_add(struct ipa_eth_client *client) {}
+void ipa3_eth_debugfs_add_node(struct ipa_eth_client *client) {}
+EXPORT_SYMBOL(ipa3_eth_debugfs_add_node);
 #endif

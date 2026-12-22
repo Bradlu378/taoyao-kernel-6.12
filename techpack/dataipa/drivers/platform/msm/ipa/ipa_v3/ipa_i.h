@@ -2593,6 +2593,7 @@ struct ipa3_context {
 	u32 ipa_smem_size;
 	bool is_dual_pine_config;
 	struct workqueue_struct *collect_recycle_stats_wq;
+	bool recycle_stats_en;
 	struct ipa_lnx_pipe_page_recycling_stats recycle_stats;
 	struct ipa3_page_recycle_stats prev_coal_recycle_stats;
 	struct ipa3_page_recycle_stats prev_default_recycle_stats;

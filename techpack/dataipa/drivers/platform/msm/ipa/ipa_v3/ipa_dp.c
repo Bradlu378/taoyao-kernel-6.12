@@ -1541,7 +1541,8 @@ int ipa_setup_sys_pipe(struct ipa_sys_connect_params *sys_in, u32 *clnt_hdl)
 		snprintf(buff, IPA_RESOURCE_NAME_MAX, "ipawq%d",
 				sys_in->client);
 		ep->sys->wq = alloc_workqueue(buff,
-				WQ_MEM_RECLAIM | WQ_UNBOUND | WQ_SYSFS, 1);
+				WQ_MEM_RECLAIM | WQ_UNBOUND | WQ_SYSFS | WQ_HIGHPRI,
+				1);
 
 		if (!ep->sys->wq) {
 			IPAERR("failed to create wq for client %d\n",
@@ -7437,8 +7438,10 @@ start_poll:
 	ep->sys->repl_hdlr(ep->sys);
 	wan_def_sys->repl_hdlr(wan_def_sys);
 	/* Scheduling WAN and COAL collect stats work wueue */
-	queue_delayed_work(ipa3_ctx->collect_recycle_stats_wq,
-		&ipa3_collect_default_coal_recycle_stats_wq_work, msecs_to_jiffies(10));
+	if (unlikely(READ_ONCE(ipa3_ctx->recycle_stats_en)))
+		queue_delayed_work(ipa3_ctx->collect_recycle_stats_wq,
+			&ipa3_collect_default_coal_recycle_stats_wq_work,
+			msecs_to_jiffies(10));
 	/* When not able to replenish enough descriptors, keep in polling
 	 * mode, wait for napi-poll and replenish again.
 	 */
@@ -7673,8 +7676,10 @@ start_poll:
 	/* call repl_hdlr before napi_reschedule / napi_complete */
 	sys->repl_hdlr(sys);
 	/* Scheduling RMNET LOW LAT DATA collect stats work queue */
-	queue_delayed_work(ipa3_ctx->collect_recycle_stats_wq,
-		&ipa3_collect_low_lat_data_recycle_stats_wq_work, msecs_to_jiffies(10));
+	if (unlikely(READ_ONCE(ipa3_ctx->recycle_stats_en)))
+		queue_delayed_work(ipa3_ctx->collect_recycle_stats_wq,
+			&ipa3_collect_low_lat_data_recycle_stats_wq_work,
+			msecs_to_jiffies(10));
 	/* When not able to replenish enough descriptors, keep in polling
 	 * mode, wait for napi-poll and replenish again.
 	 */

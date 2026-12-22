@@ -1475,6 +1475,7 @@ static int ipa_get_page_recycle_stats(unsigned long arg)
 		return -ENOMEM;
 	}
 
+	WRITE_ONCE(ipa3_ctx->recycle_stats_en, true);
 	mutex_lock(&ipa3_ctx->recycle_stats_collection_lock);
 	memcpy(page_recycle_stats, &ipa3_ctx->recycle_stats,
 		sizeof(struct ipa_lnx_pipe_page_recycling_stats));
