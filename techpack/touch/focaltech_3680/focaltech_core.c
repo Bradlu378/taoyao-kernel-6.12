@@ -50,7 +50,9 @@
 #ifdef FTS_XIAOMI_TOUCHFEATURE
 #include "../xiaomi/xiaomi_touch.h"
 #endif
+#include <linux/cpu.h>
 #include <linux/power_supply.h>
+#include <uapi/linux/sched/types.h>
 
 /*****************************************************************************
  * Private constant and macro definitions using #define
@@ -627,6 +629,19 @@ static int fts_input_report_key(struct fts_ts_data *ts_data,
 	return -EINVAL;
 }
 
+static void fts_pm_qos_work(struct work_struct *work)
+{
+	struct fts_ts_data *ts_data = container_of(work, struct fts_ts_data,
+						   pm_qos_work.work);
+
+	if (READ_ONCE(ts_data->pm_qos_active) &&
+	    dev_pm_qos_request_active(&ts_data->pm_qos_req)) {
+		dev_pm_qos_update_request(&ts_data->pm_qos_req,
+					  PM_QOS_RESUME_LATENCY_NO_CONSTRAINT);
+		WRITE_ONCE(ts_data->pm_qos_active, false);
+	}
+}
+
 #if FTS_MT_PROTOCOL_B_EN
 static int fts_input_report_b(struct fts_ts_data *ts_data,
 			      struct ts_event *events)
@@ -657,7 +672,7 @@ static int fts_input_report_b(struct fts_ts_data *ts_data,
 			    ts_data->fod_status != 100) {
 				/*be useful when panel has been resumed */
 				input_report_key(input_dev, BTN_INFO, 1);
-				FTS_INFO("Report_0x152 resume DOWN");
+				FTS_DEBUG("Report_0x152 resume DOWN");
 				fts_fod_press(ts_data, true);
 			}
 			input_report_abs(input_dev, ABS_MT_TOUCH_MAJOR,
@@ -706,9 +721,19 @@ static int fts_input_report_b(struct fts_ts_data *ts_data,
 		}
 	}
 
-	if (touch_down_point_cur)
+	if (touch_down_point_cur) {
+		if (delayed_work_pending(&ts_data->pm_qos_work))
+			cancel_delayed_work_sync(&ts_data->pm_qos_work);
+		if (!READ_ONCE(ts_data->pm_qos_active) &&
+		    dev_pm_qos_request_active(&ts_data->pm_qos_req)) {
+			dev_pm_qos_update_request(&ts_data->pm_qos_req, 400);
+			WRITE_ONCE(ts_data->pm_qos_active, true);
+		}
 		input_report_key(input_dev, BTN_TOUCH, 1);
-	else if (touch_event_coordinate || ts_data->touch_points) {
+	} else if (touch_event_coordinate || ts_data->touch_points) {
+		if (READ_ONCE(ts_data->pm_qos_active))
+			mod_delayed_work(system_wq, &ts_data->pm_qos_work,
+					 msecs_to_jiffies(50));
 		if (ts_data->touch_points && (ts_data->log_level >= 1))
 			FTS_DEBUG("[B]Points All Up!");
 		input_report_key(input_dev, BTN_TOUCH, 0);
@@ -897,7 +922,7 @@ static int fts_read_and_report_foddata(struct fts_ts_data *data)
 		x = (buf[4] << 8) | buf[5];
 		y = (buf[6] << 8) | buf[7];
 		z = buf[3];
-		FTS_INFO(
+		FTS_DEBUG(
 			"FTS:read fod data: 0x%2x 0x%2x 0x%2x 0x%2x 0x%2x anxis_x: %d anxis_y: %d\n",
 			buf[0], buf[1], buf[2], buf[3], buf[8], x, y);
 		if (buf[8] == 0) {
@@ -913,7 +938,7 @@ static int fts_read_and_report_foddata(struct fts_ts_data *data)
 			data->finger_in_fod = true;
 			if (data->suspended &&
 			    (data->fod_status <= 0 || data->fod_status == 100)) {
-				FTS_INFO(
+				FTS_DEBUG(
 					"Panel off and fod status : %d, don't report touch down event\n",
 					data->fod_status);
 				mutex_unlock(&data->report_mutex);
@@ -921,13 +946,13 @@ static int fts_read_and_report_foddata(struct fts_ts_data *data)
 			}
 			if (!data->suspended) {
 				/* report value and 0x152 in @fts_input_report_b */
-				FTS_INFO(
+				FTS_DEBUG(
 					"FTS:touch is not in suspend state, report x,y value by touch nomal report\n");
 				mutex_unlock(&data->report_mutex);
 				return -EINVAL;
 			}
 			if (data->nonui_status == 2) {
-				FTS_INFO(
+				FTS_DEBUG(
 					"nonui_status is two, don't report 152\n");
 				mutex_unlock(&data->report_mutex);
 				return 0;
@@ -970,10 +995,10 @@ static int fts_read_and_report_foddata(struct fts_ts_data *data)
 			data->fod_finger_skip = false;
 			data->old_point_id = 0xff;
 			data->point_id_changed = false;
-			FTS_INFO("Report_0x152 UP for FingerPrint\n");
+			FTS_DEBUG("Report_0x152 UP for FingerPrint\n");
 			data->overlap_area = 0;
 			if (!data->suspended) {
-				FTS_INFO(
+				FTS_DEBUG(
 					"FTS:touch is not in suspend state, report x,y value by touch nomal report\n");
 				return -EINVAL;
 			}
@@ -1377,6 +1402,13 @@ static int fts_irq_registration(struct fts_ts_data *ts_data)
 {
 	int ret = 0;
 	struct fts_ts_platform_data *pdata = ts_data->pdata;
+	struct device *cpu_dev = get_cpu_device(2);
+
+	INIT_DELAYED_WORK(&ts_data->pm_qos_work, fts_pm_qos_work);
+	if (cpu_dev)
+		dev_pm_qos_add_request(cpu_dev, &ts_data->pm_qos_req,
+				       DEV_PM_QOS_RESUME_LATENCY,
+				       PM_QOS_RESUME_LATENCY_NO_CONSTRAINT);
 
 	ts_data->irq = gpio_to_irq(pdata->irq_gpio);
 	pdata->irq_gpio_flags = IRQF_TRIGGER_FALLING | IRQF_ONESHOT;
@@ -1384,13 +1416,31 @@ static int fts_irq_registration(struct fts_ts_data *ts_data)
 	ret = request_threaded_irq(ts_data->irq, NULL, fts_irq_handler,
 				   pdata->irq_gpio_flags, FTS_DRIVER_NAME,
 				   ts_data);
-	if (!ret && cpu_online(2)) {
+	if (ret) {
+		if (dev_pm_qos_request_active(&ts_data->pm_qos_req))
+			dev_pm_qos_remove_request(&ts_data->pm_qos_req);
+		return ret;
+	}
+
+	{
 		struct irq_desc *desc = irq_to_desc(ts_data->irq);
 
-		irq_set_affinity(ts_data->irq, cpumask_of(2));
-		if (desc && desc->action && desc->action->thread)
-			set_cpus_allowed_ptr(desc->action->thread,
-					     cpumask_of(2));
+		if (cpu_online(2)) {
+			irq_set_affinity(ts_data->irq, cpumask_of(2));
+			if (desc && desc->action && desc->action->thread)
+				set_cpus_allowed_ptr(desc->action->thread,
+						     cpumask_of(2));
+		}
+#ifdef CONFIG_UCLAMP_TASK
+		if (desc && desc->action && desc->action->thread) {
+			struct sched_attr attr = {
+				.sched_flags = SCHED_FLAG_KEEP_PARAMS |
+					       SCHED_FLAG_UTIL_CLAMP_MIN,
+				.sched_util_min = 384,
+			};
+			sched_setattr_nocheck(desc->action->thread, &attr);
+		}
+#endif
 	}
 
 	return ret;
@@ -3418,6 +3468,9 @@ static int fts_ts_remove_entry(struct fts_ts_data *ts_data)
 
 	device_init_wakeup(ts_data->dev, false);
 	free_irq(ts_data->irq, ts_data);
+	cancel_delayed_work_sync(&ts_data->pm_qos_work);
+	if (dev_pm_qos_request_active(&ts_data->pm_qos_req))
+		dev_pm_qos_remove_request(&ts_data->pm_qos_req);
 
 	if (ts_data->ts_workqueue) {
 		destroy_workqueue(ts_data->ts_workqueue);
@@ -3467,6 +3520,14 @@ static int fts_ts_suspend(struct device *dev)
 	if (ts_data->fw_loading) {
 		FTS_INFO("fw upgrade in process, can't suspend");
 		return 0;
+	}
+
+	cancel_delayed_work_sync(&ts_data->pm_qos_work);
+	if (READ_ONCE(ts_data->pm_qos_active) &&
+	    dev_pm_qos_request_active(&ts_data->pm_qos_req)) {
+		dev_pm_qos_update_request(&ts_data->pm_qos_req,
+					  PM_QOS_RESUME_LATENCY_NO_CONSTRAINT);
+		WRITE_ONCE(ts_data->pm_qos_active, false);
 	}
 
 #ifdef FTS_XIAOMI_TOUCHFEATURE

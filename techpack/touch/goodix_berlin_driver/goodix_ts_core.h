@@ -35,6 +35,7 @@
 #include <linux/of_gpio.h>
 #include <linux/regulator/consumer.h>
 #endif
+#include <linux/pm_qos.h>
 #include <linux/pm_runtime.h>
 #ifdef CONFIG_DRM_PANEL
 #include <drm/drm_panel.h>
@@ -606,6 +607,10 @@ struct goodix_ts_core {
 	struct work_struct gesture_work;
 	struct work_struct game_work;
 	struct work_struct power_supply_work;
+	struct delayed_work pm_qos_work;
+	struct dev_pm_qos_request pm_qos_req;
+	bool pm_qos_active;
+	bool spi_autosuspend_init;
 
 	u8 lockdown_info[GOODIX_LOCKDOWN_SIZE];
 

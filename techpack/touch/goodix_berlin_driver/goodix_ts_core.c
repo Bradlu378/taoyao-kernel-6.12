@@ -20,8 +20,10 @@
 #include <linux/irq.h>
 #include <linux/seq_file.h>
 #include <linux/uaccess.h>
+#include <linux/cpu.h>
 #include <linux/input/mt.h>
 #include <linux/power_supply.h>
+#include <uapi/linux/sched/types.h>
 
 #include "goodix_ts_core.h"
 
@@ -1396,6 +1398,19 @@ void goodix_ts_scale_coords(struct goodix_ts_core *cd,
 	}
 }
 
+static void goodix_ts_pm_qos_work(struct work_struct *work)
+{
+	struct goodix_ts_core *cd = container_of(work, struct goodix_ts_core,
+						 pm_qos_work.work);
+
+	if (READ_ONCE(cd->pm_qos_active) &&
+	    dev_pm_qos_request_active(&cd->pm_qos_req)) {
+		dev_pm_qos_update_request(&cd->pm_qos_req,
+					  PM_QOS_RESUME_LATENCY_NO_CONSTRAINT);
+		WRITE_ONCE(cd->pm_qos_active, false);
+	}
+}
+
 static void goodix_ts_report_finger(struct goodix_ts_core *cd,
 		struct goodix_touch_data *touch_data, bool fp_flag)
 {
@@ -1405,6 +1420,19 @@ static void goodix_ts_report_finger(struct goodix_ts_core *cd,
 	unsigned int x, y;
 	int fod_change = -1;
 	int i;
+
+	if (touch_num > 0) {
+		if (delayed_work_pending(&cd->pm_qos_work))
+			cancel_delayed_work_sync(&cd->pm_qos_work);
+		if (!READ_ONCE(cd->pm_qos_active) &&
+		    dev_pm_qos_request_active(&cd->pm_qos_req)) {
+			dev_pm_qos_update_request(&cd->pm_qos_req, 400);
+			WRITE_ONCE(cd->pm_qos_active, true);
+		}
+	} else if (READ_ONCE(cd->pm_qos_active)) {
+		mod_delayed_work(system_wq, &cd->pm_qos_work,
+				 msecs_to_jiffies(50));
+	}
 
 	/* finger enters / leaves the FOD area (bit 3 of the event flag) */
 	if (fp_flag && (cd->fod_status > 0 && cd->fod_status != 100) && !cd->fod_finger) {
@@ -1447,18 +1475,13 @@ static void goodix_ts_report_finger(struct goodix_ts_core *cd,
 	input_report_key(dev, BTN_TOUCH, touch_num > 0 ? 1 : 0);
 	input_report_key(dev, BTN_TOOL_FINGER, touch_num > 0 ? 1 : 0);
 
-	if (global_spi_parent_device != NULL) {
-		static int prev_autosuspend_ms = -1;
-		int target_ms = touch_num > 0 ? 250 : 50;
-
-		if (unlikely(prev_autosuspend_ms != target_ms)) {
-			prev_autosuspend_ms = target_ms;
-			pm_runtime_set_autosuspend_delay(global_spi_parent_device,
-							 target_ms);
-			pm_runtime_use_autosuspend(global_spi_parent_device);
-			if (!pm_runtime_enabled(global_spi_parent_device))
-				pm_runtime_enable(global_spi_parent_device);
-		}
+	if (unlikely(!cd->spi_autosuspend_init &&
+		     global_spi_parent_device != NULL)) {
+		cd->spi_autosuspend_init = true;
+		pm_runtime_set_autosuspend_delay(global_spi_parent_device, 250);
+		pm_runtime_use_autosuspend(global_spi_parent_device);
+		if (!pm_runtime_enabled(global_spi_parent_device))
+			pm_runtime_enable(global_spi_parent_device);
 	}
 
 	input_sync(dev);
@@ -1572,12 +1595,21 @@ static irqreturn_t goodix_ts_threadirq_func(int irq, void *data)
 static int goodix_ts_irq_setup(struct goodix_ts_core *core_data)
 {
 	const struct goodix_ts_board_data *ts_bdata = board_data(core_data);
+	struct device *cpu_dev = get_cpu_device(2);
 	int ret;
+
+	INIT_DELAYED_WORK(&core_data->pm_qos_work, goodix_ts_pm_qos_work);
+	if (cpu_dev)
+		dev_pm_qos_add_request(cpu_dev, &core_data->pm_qos_req,
+				       DEV_PM_QOS_RESUME_LATENCY,
+				       PM_QOS_RESUME_LATENCY_NO_CONSTRAINT);
 
 	/* if ts_bdata-> irq is invalid */
 	core_data->irq = gpio_to_irq(ts_bdata->irq_gpio);
 	if (core_data->irq < 0) {
 		ts_err("failed get irq num %d", core_data->irq);
+		if (dev_pm_qos_request_active(&core_data->pm_qos_req))
+			dev_pm_qos_remove_request(&core_data->pm_qos_req);
 		return -EINVAL;
 	}
 
@@ -1590,15 +1622,27 @@ static int goodix_ts_irq_setup(struct goodix_ts_core *core_data)
 				      core_data);
 	if (ret < 0) {
 		ts_err("Failed to requeset threaded irq:%d", ret);
+		if (dev_pm_qos_request_active(&core_data->pm_qos_req))
+			dev_pm_qos_remove_request(&core_data->pm_qos_req);
 	} else {
-		if (cpu_online(2)) {
-			struct irq_desc *desc = irq_to_desc(core_data->irq);
+		struct irq_desc *desc = irq_to_desc(core_data->irq);
 
+		if (cpu_online(2)) {
 			irq_set_affinity(core_data->irq, cpumask_of(2));
 			if (desc && desc->action && desc->action->thread)
 				set_cpus_allowed_ptr(desc->action->thread,
 						     cpumask_of(2));
 		}
+#ifdef CONFIG_UCLAMP_TASK
+		if (desc && desc->action && desc->action->thread) {
+			struct sched_attr attr = {
+				.sched_flags = SCHED_FLAG_KEEP_PARAMS |
+					       SCHED_FLAG_UTIL_CLAMP_MIN,
+				.sched_util_min = 384,
+			};
+			sched_setattr_nocheck(desc->action->thread, &attr);
+		}
+#endif
 		atomic_set(&core_data->irq_enabled, 1);
 	}
 
@@ -2075,6 +2119,13 @@ static int goodix_ts_suspend(struct goodix_ts_core *core_data)
 	atomic_set(&core_data->suspended, 1);
 	/* disable irq */
 	hw_ops->irq_enable(core_data, false);
+	cancel_delayed_work_sync(&core_data->pm_qos_work);
+	if (READ_ONCE(core_data->pm_qos_active) &&
+	    dev_pm_qos_request_active(&core_data->pm_qos_req)) {
+		dev_pm_qos_update_request(&core_data->pm_qos_req,
+					  PM_QOS_RESUME_LATENCY_NO_CONSTRAINT);
+		WRITE_ONCE(core_data->pm_qos_active, false);
+	}
 
 	/*
 	 * notify suspend event, inform the esd protector
@@ -3484,6 +3535,9 @@ static void goodix_ts_remove(struct platform_device *pdev)
 
 	if (core_data->init_stage >= CORE_INIT_STAGE2) {
 		hw_ops->irq_enable(core_data, false);
+		cancel_delayed_work_sync(&core_data->pm_qos_work);
+		if (dev_pm_qos_request_active(&core_data->pm_qos_req))
+			dev_pm_qos_remove_request(&core_data->pm_qos_req);
 		goodix_ts_irq_wake(core_data, false);
 		inspect_module_exit();
 		gesture_module_exit();

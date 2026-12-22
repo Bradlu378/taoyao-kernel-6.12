@@ -61,6 +61,7 @@
 #include <linux/version.h>
 #include <linux/types.h>
 #include <linux/sched.h>
+#include <linux/pm_qos.h>
 #include <linux/kthread.h>
 #include <linux/dma-mapping.h>
 #include "focaltech_common.h"
@@ -309,6 +310,9 @@ struct fts_ts_data {
 	 * change while the screen is off, keep enable/disable balanced
 	 */
 	bool irq_wake_on;
+	struct delayed_work pm_qos_work;
+	struct dev_pm_qos_request pm_qos_req;
+	bool pm_qos_active;
 };
 
 enum GESTURE_MODE_TYPE {
