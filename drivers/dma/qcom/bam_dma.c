@@ -81,8 +81,9 @@ static void __ftrace_dbg(struct device *dev, const char *fmt, ...)
 #define ftrace_dbg(dev, fmt, ...)            \
 	__ftrace_dbg(dev, fmt, ##__VA_ARGS__)\
 
-#ifdef CONFIG_DEBUG_FS
 #define DMA_IPC_LOGPAGES 1
+
+#ifdef CONFIG_DEBUG_FS
 #define DMA_BAM_DBG(ctxt, dev, fmt...) do {  \
 	if (ctxt) {			     \
 		ipc_log_string(ctxt, fmt);   \
@@ -1372,7 +1373,7 @@ static int bam_dma_probe(struct platform_device *pdev)
 
 	bdev->ipc_log_dma = ipc_log_context_create(DMA_IPC_LOGPAGES,
 							"dma_bam_log", 0);
-	if (!bdev->ipc_log_dma)
+	if (!bdev->ipc_log_dma && IS_ENABLED(CONFIG_IPC_LOGGING))
 		dev_err(bdev->dev, "Failed to create dma bam log\n");
 
 	DMA_BAM_DBG(bdev->ipc_log_dma, bdev->dev,
