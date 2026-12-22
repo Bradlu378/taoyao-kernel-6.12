@@ -460,14 +460,18 @@ static int sendcmd(struct adreno_device *adreno_dev,
 	struct adreno_dispatcher_drawqueue *dispatch_q = &drawctxt->rb->dispatch_q;
 	struct adreno_submit_time time;
 	int ret;
+#if !IS_ENABLED(CONFIG_QCOM_KGSL_RT_MUTEX)
 	int is_current_rt = rt_task(current);
 	int nice = task_nice(current);
+#endif
 
 	kgsl_mutex_lock(&device->mutex);
 
+#if !IS_ENABLED(CONFIG_QCOM_KGSL_RT_MUTEX)
 	/* Elevating thread’s priority to avoid context switch with holding device mutex */
 	if (!is_current_rt)
 		sched_set_fifo(current);
+#endif
 
 	if (adreno_gpu_halt(adreno_dev) != 0) {
 		ret = -EBUSY;
@@ -578,8 +582,10 @@ static int sendcmd(struct adreno_device *adreno_dev,
 	log_kgsl_cmdbatch_submitted_event(context->id, drawobj->timestamp,
 		context->priority, drawobj->flags);
 
+#if !IS_ENABLED(CONFIG_QCOM_KGSL_RT_MUTEX)
 	if (!is_current_rt)
 		sched_set_normal(current, nice);
+#endif
 
 	kgsl_mutex_unlock(&device->mutex);
 
@@ -608,8 +614,10 @@ static int sendcmd(struct adreno_device *adreno_dev,
 		gpudev->preemption_schedule(adreno_dev);
 	return 0;
 err:
+#if !IS_ENABLED(CONFIG_QCOM_KGSL_RT_MUTEX)
 	if (!is_current_rt)
 		sched_set_normal(current, nice);
+#endif
 	kgsl_mutex_unlock(&device->mutex);
 	return ret;
 }
@@ -882,7 +890,7 @@ static void adreno_dispatcher_issuecmds(struct adreno_device *adreno_dev)
 	spin_unlock(&device->submit_lock);
 
 	/* If the dispatcher is busy then schedule the work for later */
-	if (!mutex_trylock(&dispatcher->mutex)) {
+	if (!kgsl_mutex_trylock(&dispatcher->mutex)) {
 		_decrement_submit_now(device);
 		goto done;
 	}
@@ -892,7 +900,7 @@ static void adreno_dispatcher_issuecmds(struct adreno_device *adreno_dev)
 	if (dispatcher->inflight)
 		_dispatcher_update_timers(adreno_dev);
 
-	mutex_unlock(&dispatcher->mutex);
+	kgsl_mutex_unlock(&dispatcher->mutex);
 	_decrement_submit_now(device);
 	return;
 done:
@@ -2335,7 +2343,7 @@ static void adreno_dispatcher_work(struct kthread_work *work)
 	int count = 0;
 	unsigned int i = 0;
 
-	mutex_lock(&dispatcher->mutex);
+	kgsl_mutex_lock(&dispatcher->mutex);
 
 	/*
 	 * As long as there are inflight commands, process retired comamnds from
@@ -2376,7 +2384,7 @@ static void adreno_dispatcher_work(struct kthread_work *work)
 	else
 		_dispatcher_power_down(adreno_dev);
 
-	mutex_unlock(&dispatcher->mutex);
+	kgsl_mutex_unlock(&dispatcher->mutex);
 }
 
 /*
@@ -2545,7 +2553,7 @@ static void adreno_dispatcher_close(struct adreno_device *adreno_dev)
 	int i;
 	struct adreno_ringbuffer *rb;
 
-	mutex_lock(&dispatcher->mutex);
+	kgsl_mutex_lock(&dispatcher->mutex);
 	kgsl_delete_timer_sync(&dispatcher->timer);
 
 	FOR_EACH_RINGBUFFER(adreno_dev, rb, i) {
@@ -2559,7 +2567,7 @@ static void adreno_dispatcher_close(struct adreno_device *adreno_dev)
 		}
 	}
 
-	mutex_unlock(&dispatcher->mutex);
+	kgsl_mutex_unlock(&dispatcher->mutex);
 
 	kthread_destroy_worker(adreno_dev->scheduler_worker);
 
@@ -2734,7 +2742,7 @@ int adreno_dispatcher_init(struct adreno_device *adreno_dev)
 
 	WARN_ON(sysfs_create_files(&device->dev->kobj, _dispatch_attr_list));
 
-	mutex_init(&dispatcher->mutex);
+	kgsl_mutex_init(&dispatcher->mutex);
 
 	timer_setup(&dispatcher->timer, adreno_dispatcher_timer, 0);
 
@@ -2782,7 +2790,7 @@ int adreno_dispatcher_idle(struct adreno_device *adreno_dev)
 	 * mutex is held and device is started
 	 */
 
-	if (WARN_ON(mutex_is_locked(&dispatcher->mutex)))
+	if (WARN_ON(kgsl_mutex_is_locked(&dispatcher->mutex)))
 		return -EDEADLK;
 
 	adreno_get_gpu_halt(adreno_dev);

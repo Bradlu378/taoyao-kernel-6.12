@@ -173,7 +173,7 @@ struct rpmh_bw_votes *adreno_rpmh_build_bw_votes(struct bcm *bcms, int bcm_count
 	if (!votes)
 		return ERR_PTR(-ENOMEM);
 
-	votes->addrs = kcalloc(bcm_count, sizeof(*votes->cmds), GFP_KERNEL);
+	votes->addrs = kcalloc(bcm_count, sizeof(*votes->addrs), GFP_KERNEL);
 	if (!votes->addrs) {
 		adreno_rpmh_free_bw_votes(votes);
 		return ERR_PTR(-ENOMEM);

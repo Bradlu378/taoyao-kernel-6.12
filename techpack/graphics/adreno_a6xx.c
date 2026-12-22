@@ -133,14 +133,13 @@ int a6xx_fenced_write(struct adreno_device *adreno_dev, u32 offset,
 {
 	struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
 	unsigned int status, i;
-	u64 ts1, ts2;
+	u64 ts1 = 0, ts2;
 
 	kgsl_regwrite(device, offset, value);
 
 	if (!gmu_core_isenabled(device))
 		return 0;
 
-	ts1 = a6xx_read_alwayson(adreno_dev);
 	for (i = 0; i < GMU_CORE_LONG_WAKEUP_RETRY_LIMIT; i++) {
 		/*
 		 * Make sure the previous register write is posted before
@@ -156,6 +155,9 @@ int a6xx_fenced_write(struct adreno_device *adreno_dev, u32 offset,
 		 */
 		if (!(status & mask))
 			break;
+
+		if (i == 0)
+			ts1 = a6xx_read_alwayson(adreno_dev);
 
 		/* Wait a small amount of time before trying again */
 		udelay(GMU_CORE_WAKEUP_DELAY_US);
@@ -1844,14 +1846,14 @@ static int a6xx_irq_poll_fence(struct adreno_device *adreno_dev)
 {
 	struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
 	u32 status, fence, fence_retries = 0;
-	u64 a, b, c;
+	u64 a = 0, b, c;
 
 	if (!gmu_core_isenabled(device))
 		return 0;
 
-	a = a6xx_read_alwayson(adreno_dev);
-
 	kgsl_regread(device, A6XX_GMU_AO_AHB_FENCE_CTRL, &fence);
+	if (fence != 0)
+		a = a6xx_read_alwayson(adreno_dev);
 
 	while (fence != 0) {
 		b = a6xx_read_alwayson(adreno_dev);

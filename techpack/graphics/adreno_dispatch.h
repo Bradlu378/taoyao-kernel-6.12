@@ -10,6 +10,8 @@
 #include <linux/kobject.h>
 #include <linux/kthread.h>
 #include <linux/llist.h>
+#include <linux/mutex.h>
+#include <linux/rtmutex.h>
 
 extern unsigned int adreno_drawobj_timeout;
 
@@ -67,7 +69,11 @@ struct adreno_dispatch_job {
  * @idle_gate: Gate to wait on for dispatcher to idle
  */
 struct adreno_dispatcher {
+#if IS_ENABLED(CONFIG_QCOM_KGSL_RT_MUTEX)
+	struct rt_mutex mutex;
+#else
 	struct mutex mutex;
+#endif
 	unsigned long priv;
 	struct timer_list timer;
 	struct timer_list fault_timer;

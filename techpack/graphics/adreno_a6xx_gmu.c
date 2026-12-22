@@ -2358,7 +2358,7 @@ static int a6xx_gmu_first_boot(struct adreno_device *adreno_dev)
 	if (ret)
 		goto err;
 
-	icc_set_bw(pwr->icc_path, 0, 0);
+	icc_set_bw(pwr->icc_path, MBps_to_icc(pwr->cur_ab), 0);
 
 	device->gmu_fault = false;
 
@@ -2367,6 +2367,8 @@ static int a6xx_gmu_first_boot(struct adreno_device *adreno_dev)
 	return 0;
 
 err:
+	icc_set_bw(pwr->icc_path, 0, 0);
+	pwr->cur_ab = 0;
 	a6xx_gmu_irq_disable(adreno_dev);
 
 	if (device->gmu_fault) {
@@ -2509,9 +2511,10 @@ static int a6xx_gmu_bus_set(struct adreno_device *adreno_dev, int buslevel,
 {
 	struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
 	struct kgsl_pwrctrl *pwr = &device->pwrctrl;
+	bool perf_mode = (buslevel == pwr->pwrlevels[0].bus_max);
+	bool prev_perf = (pwr->cur_buslevel == pwr->pwrlevels[0].bus_max);
+	bool tag_changed = (perf_mode != prev_perf);
 	int ret = 0;
-
-	kgsl_icc_set_tag(pwr, buslevel);
 
 	if (buslevel != pwr->cur_buslevel) {
 		ret = a6xx_gmu_dcvs_set(adreno_dev, INVALID_DCVS_IDX, buslevel);
@@ -2521,7 +2524,10 @@ static int a6xx_gmu_bus_set(struct adreno_device *adreno_dev, int buslevel,
 		pwr->cur_buslevel = buslevel;
 	}
 
-	if (ab != pwr->cur_ab) {
+	if (tag_changed)
+		kgsl_icc_set_tag(pwr, buslevel);
+
+	if (ab != pwr->cur_ab || (tag_changed && ab > 0)) {
 		icc_set_bw(pwr->icc_path, MBps_to_icc(ab), 0);
 		pwr->cur_ab = ab;
 	}

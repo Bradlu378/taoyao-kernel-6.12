@@ -850,8 +850,10 @@ static int hwsched_sendcmd(struct adreno_device *adreno_dev,
 	struct kgsl_context *context = drawobj->context;
 	int ret;
 	struct cmd_list_obj *obj;
+#if !IS_ENABLED(CONFIG_QCOM_KGSL_RT_MUTEX)
 	int is_current_rt = rt_task(current);
 	int nice = task_nice(current);
+#endif
 
 	obj = kmem_cache_alloc(obj_cache, GFP_KERNEL);
 	if (!obj)
@@ -859,9 +861,11 @@ static int hwsched_sendcmd(struct adreno_device *adreno_dev,
 
 	kgsl_mutex_lock(&device->mutex);
 
+#if !IS_ENABLED(CONFIG_QCOM_KGSL_RT_MUTEX)
 	/* Elevating thread’s priority to avoid context switch with holding device mutex */
 	if (!is_current_rt)
 		sched_set_fifo(current);
+#endif
 
 	if (_abort_submission(adreno_dev)) {
 		ret = -EBUSY;
@@ -924,8 +928,10 @@ static int hwsched_sendcmd(struct adreno_device *adreno_dev,
 	list_add_tail(&obj->node, &hwsched->cmd_list);
 
 done:
+#if !IS_ENABLED(CONFIG_QCOM_KGSL_RT_MUTEX)
 	if (!is_current_rt)
 		sched_set_normal(current, nice);
+#endif
 	kgsl_mutex_unlock(&device->mutex);
 	if (ret)
 		kmem_cache_free(obj_cache, obj);
