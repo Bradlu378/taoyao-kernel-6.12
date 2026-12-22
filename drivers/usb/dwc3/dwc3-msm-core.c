@@ -8799,7 +8799,15 @@ static struct platform_driver dwc3_msm_driver = {
 
 MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("DesignWare USB3 MSM Glue Layer");
-MODULE_SOFTDEP("pre: phy-generic phy-msm-snps-hs phy-msm-ssusb-qmp eud");
+MODULE_SOFTDEP("pre: "
+#if IS_ENABLED(CONFIG_NOP_USB_XCEIV)
+	       "phy-generic "
+#endif
+	       "phy-msm-snps-hs phy-msm-ssusb-qmp"
+#if IS_ENABLED(CONFIG_USB_MSM_EUD)
+	       " eud"
+#endif
+	       );
 
 static int dwc3_msm_init(void)
 {
