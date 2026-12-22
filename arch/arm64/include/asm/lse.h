@@ -16,6 +16,14 @@
 #include <asm/atomic_lse.h>
 #include <asm/cpucaps.h>
 
+#ifdef __ARM_FEATURE_ATOMICS
+
+#define __lse_ll_sc_body(op, ...)		__lse_##op(__VA_ARGS__)
+
+#define ARM64_LSE_ATOMIC_INSN(llsc, lse)	__LSE_PREAMBLE lse
+
+#else	/* !__ARM_FEATURE_ATOMICS */
+
 #define __lse_ll_sc_body(op, ...)					\
 ({									\
 	alternative_has_cap_likely(ARM64_HAS_LSE_ATOMICS) ?		\
@@ -26,6 +34,8 @@
 /* In-line patching at runtime */
 #define ARM64_LSE_ATOMIC_INSN(llsc, lse)				\
 	ALTERNATIVE(llsc, __LSE_PREAMBLE lse, ARM64_HAS_LSE_ATOMICS)
+
+#endif	/* __ARM_FEATURE_ATOMICS */
 
 #else	/* CONFIG_ARM64_LSE_ATOMICS */
 

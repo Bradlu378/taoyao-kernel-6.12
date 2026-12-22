@@ -43,8 +43,8 @@ CC_FLAGS_FPU	:= -ffreestanding
 CC_FLAGS_FPU	+= -isystem $(shell $(CC) -print-file-name=include)
 CC_FLAGS_NO_FPU	:= -mgeneral-regs-only
 
-KBUILD_CFLAGS	+= -march=armv8.2-a+rcpc -mtune=cortex-a78 $(CC_FLAGS_NO_FPU) \
-		   $(compat_vdso) $(cc_has_k_constraint)
+KBUILD_CFLAGS	+= -march=armv8.2-a+crypto+dotprod+fp16+rcpc -mtune=cortex-a78 \
+		   $(CC_FLAGS_NO_FPU) $(compat_vdso) $(cc_has_k_constraint)
 KBUILD_CFLAGS	+= $(call cc-disable-warning, psabi)
 KBUILD_AFLAGS	+= $(compat_vdso)
 
