@@ -43,8 +43,7 @@
  * @low_items:		list of lowmem items
  * @last_low_watermark_ktime: most recent time at which the zone watermarks were
  *			low
- * @mutex:		lock protecting this struct and especially the count
- *			item list
+ * @lock:		spinlock protecting this struct and item lists
  * @gfp_mask:		gfp_mask to use from alloc
  * @order:		order of pages in the pool
  * @list:		plist node for list of pools
@@ -63,7 +62,7 @@ struct ion_msm_page_pool {
 	struct list_head high_items;
 	struct list_head low_items;
 	ktime_t last_low_watermark_ktime;
-	struct mutex mutex;
+	spinlock_t lock;
 	gfp_t gfp_mask;
 	unsigned int order;
 	struct plist_node list;
