@@ -77,6 +77,7 @@
 #include <linux/hash.h>
 #include <linux/slab.h>
 #include <linux/sched.h>
+#include <linux/sched/clock.h>
 #include <linux/sched/isolation.h>
 #include <linux/sched/mm.h>
 #include <linux/smpboot.h>
@@ -7053,8 +7054,8 @@ static int napi_threaded_poll(void *data)
 static __latent_entropy void net_rx_action(void)
 {
 	struct softnet_data *sd = this_cpu_ptr(&softnet_data);
-	unsigned long time_limit = jiffies +
-		usecs_to_jiffies(READ_ONCE(net_hotdata.netdev_budget_usecs));
+	u64 time_limit = local_clock() +
+		(u64)READ_ONCE(net_hotdata.netdev_budget_usecs) * NSEC_PER_USEC;
 	struct bpf_net_context __bpf_net_ctx, *bpf_net_ctx;
 	int budget = READ_ONCE(net_hotdata.netdev_budget);
 	LIST_HEAD(list);
@@ -7091,12 +7092,9 @@ start:
 		n = list_first_entry(&list, struct napi_struct, poll_list);
 		budget -= napi_poll(n, &repoll);
 
-		/* If softirq window is exhausted then punt.
-		 * Allow this to run for 2 jiffies since which will allow
-		 * an average latency of 1.5/HZ.
-		 */
+		/* If softirq window is exhausted then punt. */
 		if (unlikely(budget <= 0 ||
-			     time_after_eq(jiffies, time_limit))) {
+			     time_after_eq64(local_clock(), time_limit))) {
 			sd->time_squeeze++;
 			break;
 		}
