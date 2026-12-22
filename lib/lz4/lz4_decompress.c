@@ -279,8 +279,12 @@ static FORCE_INLINE int LZ4_decompress_generic(
 			if (!partialDecoding || (cpy == oend) || (ip >= (iend - 2)))
 				break;
 		} else {
-			/* may overwrite up to WILDCOPYLENGTH beyond cpy */
-			LZ4_wildCopy(op, ip, cpy);
+			if (endOnInput && likely(cpy <= oend - 32 &&
+						 ip + length <= iend - 32 &&
+						 (ip < op || ip >= op + 32)))
+				LZ4_wildCopy32(op, ip, cpy);
+			else
+				LZ4_wildCopy(op, ip, cpy);
 			ip += length;
 			op = cpy;
 		}
@@ -435,6 +439,12 @@ _copy_match:
 			}
 			while (op < cpy)
 				*op++ = *match++;
+		} else if (offset >= 32 && likely(cpy <= oend - 32)) {
+			if (length > 8)
+				LZ4_wildCopy32(op, match, cpy);
+		} else if (offset >= 16 && likely(cpy <= oend - 16)) {
+			if (length > 8)
+				LZ4_wildCopy16(op, match, cpy);
 		} else {
 			LZ4_copy8(op, match);
 			if (length > 16)
