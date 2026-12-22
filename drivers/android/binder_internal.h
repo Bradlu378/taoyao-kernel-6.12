@@ -370,6 +370,10 @@ struct binder_ref {
 struct binder_priority {
 	unsigned int sched_policy;
 	int prio;
+#ifdef CONFIG_UCLAMP_TASK
+	unsigned int uclamp_min;
+	bool uclamp_user_defined;
+#endif
 };
 
 enum binder_prio_state {

@@ -66,12 +66,18 @@
 #include <linux/syscalls.h>
 #include <linux/task_work.h>
 #include <linux/sizes.h>
+#include <linux/jump_label.h>
 #include <linux/ktime.h>
 
 #include <uapi/linux/sched/types.h>
 #include <uapi/linux/android/binder.h>
 
 #include <linux/cacheflush.h>
+
+#ifdef CONFIG_UCLAMP_TASK
+DECLARE_STATIC_KEY_FALSE(sched_uclamp_used);
+unsigned long uclamp_eff_value(struct task_struct *p, enum uclamp_id clamp_id);
+#endif
 
 #include "binder_netlink.h"
 ANDROID_KABI_DECLONLY(net);
@@ -710,6 +716,58 @@ static int to_kernel_prio(int policy, int user_priority)
 		return MAX_RT_PRIO - 1 - user_priority;
 }
 
+#ifdef CONFIG_UCLAMP_TASK
+static bool binder_uclamp_same(const struct task_struct *task,
+			       const struct binder_priority *desired)
+{
+	unsigned int target_min;
+
+	if (!static_branch_likely(&sched_uclamp_used))
+		return true;
+	if (!binder_supported_policy(task->policy))
+		return true;
+	if (!!task->uclamp_req[UCLAMP_MIN].user_defined !=
+	    desired->uclamp_user_defined)
+		return false;
+	if (!desired->uclamp_user_defined)
+		return true;
+	target_min = min_t(unsigned int, desired->uclamp_min,
+			   task->uclamp_req[UCLAMP_MAX].value);
+	return task->uclamp_req[UCLAMP_MIN].value == target_min;
+}
+
+static void binder_apply_uclamp(struct task_struct *task,
+				const struct binder_priority *desired)
+{
+	struct sched_attr attr = {
+		.sched_flags = SCHED_FLAG_KEEP_PARAMS |
+			       SCHED_FLAG_UTIL_CLAMP_MIN,
+	};
+
+	if (binder_uclamp_same(task, desired))
+		return;
+
+	if (desired->uclamp_user_defined)
+		attr.sched_util_min = min_t(unsigned int, desired->uclamp_min,
+					    task->uclamp_req[UCLAMP_MAX].value);
+	else
+		attr.sched_util_min = -1;
+
+	sched_setattr_nocheck(task, &attr);
+}
+#else
+static inline bool binder_uclamp_same(const struct task_struct *task,
+				      const struct binder_priority *desired)
+{
+	return true;
+}
+
+static inline void binder_apply_uclamp(struct task_struct *task,
+				       const struct binder_priority *desired)
+{
+}
+#endif
+
 static void binder_do_set_priority(struct binder_thread *thread,
 				   const struct binder_priority *desired,
 				   bool verify)
@@ -718,11 +776,25 @@ static void binder_do_set_priority(struct binder_thread *thread,
 	int priority; /* user-space prio value */
 	bool has_cap_nice;
 	unsigned int policy = desired->sched_policy;
+	bool prio_same = (task->policy == policy &&
+			  task->prio == desired->prio);
 
-	if (task->policy == policy && task->prio == desired->prio) {
+	if (prio_same && binder_uclamp_same(task, desired)) {
 		spin_lock(&thread->prio_lock);
 		if (thread->prio_state == BINDER_PRIO_PENDING)
 			thread->prio_state = BINDER_PRIO_SET;
+		spin_unlock(&thread->prio_lock);
+		return;
+	}
+
+	if (prio_same) {
+		spin_lock(&thread->prio_lock);
+		if (!verify && thread->prio_state == BINDER_PRIO_ABORT) {
+			spin_unlock(&thread->prio_lock);
+			return;
+		}
+		binder_apply_uclamp(task, desired);
+		thread->prio_state = BINDER_PRIO_SET;
 		spin_unlock(&thread->prio_lock);
 		return;
 	}
@@ -792,6 +864,8 @@ static void binder_do_set_priority(struct binder_thread *thread,
 	if (is_fair_policy(policy))
 		set_user_nice(task, priority);
 
+	binder_apply_uclamp(task, desired);
+
 	thread->prio_state = BINDER_PRIO_SET;
 	spin_unlock(&thread->prio_lock);
 }
@@ -841,7 +915,8 @@ static void binder_transaction_priority(struct binder_thread *thread,
 		 * SCHED_FIFO, prefer SCHED_FIFO, since it can
 		 * run unbounded, unlike SCHED_RR.
 		 */
-		desired = node_prio;
+		desired.sched_policy = node_prio.sched_policy;
+		desired.prio = node_prio.prio;
 	}
 
 	spin_lock(&thread->prio_lock);
@@ -860,7 +935,21 @@ static void binder_transaction_priority(struct binder_thread *thread,
 	} else {
 		t->saved_priority.sched_policy = task->policy;
 		t->saved_priority.prio = task->normal_prio;
+#ifdef CONFIG_UCLAMP_TASK
+		t->saved_priority.uclamp_min =
+			task->uclamp_req[UCLAMP_MIN].value;
+		t->saved_priority.uclamp_user_defined =
+			task->uclamp_req[UCLAMP_MIN].user_defined;
+#endif
 	}
+#ifdef CONFIG_UCLAMP_TASK
+	if (task->uclamp_req[UCLAMP_MIN].user_defined &&
+	    (!desired.uclamp_user_defined ||
+	     task->uclamp_req[UCLAMP_MIN].value > desired.uclamp_min)) {
+		desired.uclamp_min = task->uclamp_req[UCLAMP_MIN].value;
+		desired.uclamp_user_defined = true;
+	}
+#endif
 	spin_unlock(&thread->prio_lock);
 
 	binder_set_priority(thread, &desired);
@@ -3584,6 +3673,14 @@ static void binder_transaction(struct binder_proc *proc,
 		/* Inherit supported policies for synchronous transactions */
 		t->priority.sched_policy = current->policy;
 		t->priority.prio = current->prio;
+#ifdef CONFIG_UCLAMP_TASK
+		if (static_branch_likely(&sched_uclamp_used)) {
+			t->priority.uclamp_min =
+				uclamp_eff_value(current, UCLAMP_MIN);
+			t->priority.uclamp_user_defined =
+				t->priority.uclamp_min > 0;
+		}
+#endif
 	} else {
 		/* Otherwise, fall back to the default priority */
 		t->priority = target_proc->default_priority;
@@ -6408,6 +6505,12 @@ static int binder_open(struct inode *nodp, struct file *filp)
 		proc->default_priority.sched_policy = SCHED_NORMAL;
 		proc->default_priority.prio = NICE_TO_PRIO(0);
 	}
+#ifdef CONFIG_UCLAMP_TASK
+	proc->default_priority.uclamp_min =
+		current->uclamp_req[UCLAMP_MIN].value;
+	proc->default_priority.uclamp_user_defined =
+		current->uclamp_req[UCLAMP_MIN].user_defined;
+#endif
 
 	/* binderfs stashes devices in i_private */
 	if (is_binderfs_device(nodp)) {
