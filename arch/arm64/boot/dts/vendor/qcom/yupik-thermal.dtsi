@@ -905,7 +905,7 @@
 
 			gpuss0_config: active-config1 {
 				temperature = <95000>;
-				hysteresis = <2000>;
+				hysteresis = <5000>;
 				type = "passive";
 			};
 		};
@@ -937,7 +937,7 @@
 
 			gpuss1_config: active-config1 {
 				temperature = <95000>;
-				hysteresis = <2000>;
+				hysteresis = <5000>;
 				type = "passive";
 			};
 		};

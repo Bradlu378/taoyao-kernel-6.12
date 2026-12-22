@@ -2974,6 +2974,7 @@
 			qcom,apr_tal_rpmsg {
 				qcom,glink-channels = "apr_audio_svc";
 				qcom,intents = <0x200 20>;
+				qcom,ch-sched-rt;
 			};
 
 			qcom,adsp_glink_ssr {

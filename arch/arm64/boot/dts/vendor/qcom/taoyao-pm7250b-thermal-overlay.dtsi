@@ -67,6 +67,19 @@
 	status = "okay";
 };
 
+&pm7250b_trip0 {
+	hysteresis = <5000>;
+};
+
+&pm7325_trip0 {
+	temperature = <105000>;
+	hysteresis = <5000>;
+};
+
+&pm8350c_trip0 {
+	hysteresis = <5000>;
+};
+
 &thermal_zones {
 	socd {
 		disable-thermal-zone;
