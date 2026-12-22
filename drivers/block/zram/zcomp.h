@@ -34,8 +34,10 @@ struct zcomp_strm {
 	local_lock_t lock;
 	/* compression buffer */
 	void *buffer;
+#ifdef CONFIG_ZRAM_MULTI_COMP
 	/* local copy of handle memory */
 	void *local_copy;
+#endif
 	struct zcomp_ctx ctx;
 };
 

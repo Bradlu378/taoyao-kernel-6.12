@@ -1701,9 +1701,9 @@ static int decompress_bdev_page(struct zram *zram, struct page *page, u32 index)
 	zstrm = zcomp_stream_get(zram->comps[prio]);
 	src = kmap_local_page(page);
 	ret = zcomp_decompress(zram->comps[prio], zstrm, src, size,
-			       zstrm->local_copy);
+			       zstrm->buffer);
 	if (!ret)
-		copy_page(src, zstrm->local_copy);
+		copy_page(src, zstrm->buffer);
 	kunmap_local(src);
 	zcomp_stream_put(zram->comps[prio]);
 	zram_slot_unlock(zram, index);
