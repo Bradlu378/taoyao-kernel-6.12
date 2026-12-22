@@ -12,7 +12,7 @@
 #include "drivers/devfreq/governor.h"
 
 #define MIN_BUSY                1000
-#define LONG_FLOOR              8000
+#define LONG_FLOOR              5000
 #define HIST                    5
 #define TARGET                  80
 #define CAP                     75

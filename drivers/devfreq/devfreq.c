@@ -348,12 +348,11 @@ static int devfreq_set_target(struct devfreq *devfreq, unsigned long new_freq,
 			      u32 flags)
 {
 	struct devfreq_freqs freqs;
-	unsigned long cur_freq;
+	unsigned long cur_freq = devfreq->previous_freq;
 	int err = 0;
 
-	if (devfreq->profile->get_cur_freq)
-		devfreq->profile->get_cur_freq(devfreq->dev.parent, &cur_freq);
-	else
+	if (devfreq->profile->get_cur_freq &&
+	    devfreq->profile->get_cur_freq(devfreq->dev.parent, &cur_freq))
 		cur_freq = devfreq->previous_freq;
 
 	freqs.old = cur_freq;
@@ -578,7 +577,7 @@ EXPORT_SYMBOL(devfreq_monitor_suspend);
  */
 void devfreq_monitor_resume(struct devfreq *devfreq)
 {
-	unsigned long freq;
+	unsigned long freq = 0;
 
 	mutex_lock(&devfreq->lock);
 
@@ -1554,7 +1553,7 @@ static DEVICE_ATTR_RO(available_governors);
 static ssize_t cur_freq_show(struct device *dev, struct device_attribute *attr,
 			     char *buf)
 {
-	unsigned long freq;
+	unsigned long freq = 0;
 	struct devfreq *df = to_devfreq(dev);
 
 	if (!df->profile)
