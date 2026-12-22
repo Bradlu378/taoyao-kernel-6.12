@@ -336,7 +336,7 @@ static void f2fs_read_end_io(struct bio *bio)
 		 * If we have only decompression step between decompression and
 		 * decrypt, we don't need post processing for this.
 		 */
-		if (enabled_steps == STEP_DECOMPRESS &&
+		if (enabled_steps == STEP_DECOMPRESS && intask &&
 				!f2fs_low_mem_mode(sbi)) {
 			f2fs_handle_step_decompress(ctx, intask);
 		} else if (enabled_steps) {
@@ -4565,8 +4565,9 @@ void f2fs_destroy_post_read_processing(void)
 
 int f2fs_init_wq(struct f2fs_sb_info *sbi)
 {
-	sbi->wq = alloc_workqueue("f2fs_wq", WQ_UNBOUND | WQ_HIGHPRI,
-				  num_online_cpus());
+	sbi->wq = alloc_workqueue("f2fs_wq",
+				  WQ_UNBOUND | WQ_HIGHPRI | WQ_CPU_INTENSIVE,
+				  num_possible_cpus());
 	return sbi->wq ? 0 : -ENOMEM;
 }
 
