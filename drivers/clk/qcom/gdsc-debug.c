@@ -213,6 +213,9 @@ int gdsc_genpd_debug_register(struct gdsc *sc)
 	struct gdsc_debug *gdsc_debug;
 	int ret = 0;
 
+	if (!IS_ENABLED(CONFIG_DEBUG_FS))
+		return 0;
+
 	gdsc_debug = kzalloc(sizeof(*gdsc_debug), GFP_KERNEL);
 	if (!gdsc_debug)
 		return -ENOMEM;
@@ -234,6 +237,9 @@ EXPORT_SYMBOL_GPL(gdsc_genpd_debug_register);
 void gdsc_genpd_debug_unregister(struct gdsc *sc)
 {
 	struct gdsc_debug *gdsc_debug, *tmp;
+
+	if (!IS_ENABLED(CONFIG_DEBUG_FS))
+		return;
 
 	mutex_lock(&gdsc_genpd_debug_lock);
 	list_for_each_entry_safe(gdsc_debug, tmp, &gdsc_genpd_debug_list, list) {
@@ -263,10 +269,14 @@ static int __init gdsc_genpd_debug_init(void)
 {
 	struct gdsc_debug *gdsc_debug;
 
+	if (!IS_ENABLED(CONFIG_DEBUG_FS))
+		return 0;
+
 	mutex_lock(&gdsc_genpd_debug_lock);
 
 	genpd_rootdir = debugfs_lookup("pm_genpd", NULL);
-	if (!genpd_rootdir) {
+	if (IS_ERR_OR_NULL(genpd_rootdir)) {
+		genpd_rootdir = NULL;
 		pr_err("Unable to find pm_genpd debugfs directory\n");
 		mutex_unlock(&gdsc_genpd_debug_lock);
 		return 0;
