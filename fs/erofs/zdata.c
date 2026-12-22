@@ -461,7 +461,8 @@ int __init z_erofs_init_subsystem(void)
 		goto err_pcluster_pool;
 
 	z_erofs_workqueue = alloc_workqueue("erofs_worker",
-			WQ_UNBOUND | WQ_HIGHPRI, num_possible_cpus());
+			WQ_UNBOUND | WQ_HIGHPRI | WQ_CPU_INTENSIVE,
+			num_possible_cpus());
 	if (!z_erofs_workqueue) {
 		err = -ENOMEM;
 		goto err_workqueue_init;

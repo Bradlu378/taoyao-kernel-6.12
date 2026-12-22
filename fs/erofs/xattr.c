@@ -52,20 +52,11 @@ static int erofs_init_inode_xattrs(struct inode *inode)
 		goto out_unlock;
 
 	/*
-	 * bypass all xattr operations if ->xattr_isize is not greater than
-	 * sizeof(struct erofs_xattr_ibody_header), in detail:
-	 * 1) it is not enough to contain erofs_xattr_ibody_header then
-	 *    ->xattr_isize should be 0 (it means no xattr);
-	 * 2) it is just to contain erofs_xattr_ibody_header, which is on-disk
-	 *    undefined right now (maybe use later with some new sb feature).
+	 * bypass all xattr operations if ->xattr_isize is smaller than
+	 * sizeof(struct erofs_xattr_ibody_header): then ->xattr_isize
+	 * should be 0 (it means no xattr).
 	 */
-	if (vi->xattr_isize == sizeof(struct erofs_xattr_ibody_header)) {
-		erofs_err(sb,
-			  "xattr_isize %d of nid %llu is not supported yet",
-			  vi->xattr_isize, vi->nid);
-		ret = -EOPNOTSUPP;
-		goto out_unlock;
-	} else if (vi->xattr_isize < sizeof(struct erofs_xattr_ibody_header)) {
+	if (vi->xattr_isize < sizeof(struct erofs_xattr_ibody_header)) {
 		if (vi->xattr_isize) {
 			erofs_err(sb, "bogus xattr ibody @ nid %llu", vi->nid);
 			DBG_BUGON(1);
@@ -90,6 +81,13 @@ static int erofs_init_inode_xattrs(struct inode *inode)
 	ih = it.kaddr;
 	vi->xattr_name_filter = le32_to_cpu(ih->h_name_filter);
 	vi->xattr_shared_count = ih->h_shared_count;
+	if (vi->xattr_isize == sizeof(struct erofs_xattr_ibody_header) &&
+	    vi->xattr_shared_count) {
+		erofs_err(sb, "bogus header-only xattr ibody @ nid %llu", vi->nid);
+		erofs_put_metabuf(&it.buf);
+		ret = -EFSCORRUPTED;
+		goto out_unlock;
+	}
 	vi->xattr_shared_xattrs = kmalloc_array(vi->xattr_shared_count,
 						sizeof(uint), GFP_KERNEL);
 	if (!vi->xattr_shared_xattrs) {
