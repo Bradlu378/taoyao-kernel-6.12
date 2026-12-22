@@ -42,8 +42,10 @@ struct disp_display *mi_get_disp_display(int disp_id)
 	return &g_disp_feature->d_display[disp_id];
 }
 
-static struct kthread_worker *mi_disp_create_worker(const char *name, int disp_id)
+static struct kthread_worker *mi_disp_create_worker(const char *name,
+		int disp_id, bool fod_prio)
 {
+	struct sched_param param = { .sched_priority = 16 };
 	struct kthread_worker *worker;
 
 	worker = kthread_create_worker(0, "%s:%d", name, disp_id);
@@ -53,8 +55,14 @@ static struct kthread_worker *mi_disp_create_worker(const char *name, int disp_i
 		return NULL;
 	}
 
-	/* panel commands from these threads race the commit thread */
-	sched_set_fifo(worker->task);
+	/*
+	 * Keep disp_feature at FIFO-low (prio 1) below crtc_commit (prio 16),
+	 * and align disp_fod with crtc_commit at SCHED_FIFO prio 16.
+	 */
+	if (fod_prio)
+		sched_setscheduler_nocheck(worker->task, SCHED_FIFO, &param);
+	else
+		sched_set_fifo_low(worker->task);
 
 	return worker;
 }
@@ -99,8 +107,8 @@ int mi_disp_feature_attach_display(void *display, int disp_id, int intf_type,
 	dd_ptr->disp_id = disp_id;
 	atomic_set(&dd_ptr->pending_doze_cnt, 0);
 
-	dd_ptr->worker = mi_disp_create_worker("disp_feature", disp_id);
-	dd_ptr->fod_worker = mi_disp_create_worker("disp_fod", disp_id);
+	dd_ptr->worker = mi_disp_create_worker("disp_feature", disp_id, false);
+	dd_ptr->fod_worker = mi_disp_create_worker("disp_fod", disp_id, true);
 	if (!dd_ptr->worker || !dd_ptr->fod_worker) {
 		ret = -ENOMEM;
 		goto err_thread;

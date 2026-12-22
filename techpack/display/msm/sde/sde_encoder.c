@@ -402,7 +402,6 @@ void sde_encoder_pm_qos_add_request(struct drm_encoder *drm_enc)
 		return;
 
 	cpu_dma_latency = sde_kms->catalog->perf.cpu_dma_latency;
-	cpumask_clear(&sde_enc->valid_cpu_mask);
 
 	if (sde_enc->mode_info.frame_rate > DEFAULT_FPS)
 		cpu_mask = to_cpumask(&sde_kms->catalog->perf.cpu_mask_perf);
@@ -410,6 +409,16 @@ void sde_encoder_pm_qos_add_request(struct drm_encoder *drm_enc)
 			sde_encoder_check_curr_mode(drm_enc,
 				MSM_DISPLAY_CMD_MODE))
 		cpu_mask = to_cpumask(&sde_kms->catalog->perf.cpu_mask);
+
+	for_each_cpu(cpu, &sde_enc->valid_cpu_mask) {
+		if (cpu_mask && cpumask_test_cpu(cpu, cpu_mask))
+			continue;
+		if (dev_pm_qos_request_active(&sde_enc->pm_qos_cpu_req[cpu])) {
+			dev_pm_qos_remove_request(&sde_enc->pm_qos_cpu_req[cpu]);
+			SDE_EVT32_VERBOSE(DRMID(drm_enc), cpu);
+		}
+	}
+	cpumask_clear(&sde_enc->valid_cpu_mask);
 
 	if (!cpu_mask)
 		return;

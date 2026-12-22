@@ -580,7 +580,7 @@ static int mi_dsi_update_lhbm_cmd_87reg(struct dsi_panel *panel, int type, u32 b
 
 	tx_buf[1] = (alpha[bl_lvl] >> 8) & 0xff;
 	tx_buf[2] = alpha[bl_lvl] & 0xff;
-	DISP_INFO("cmd[%s], bl_lvl=%u, alpha 0x%02x 0x%02x\n",
+	DISP_DEBUG("cmd[%s], bl_lvl=%u, alpha 0x%02x 0x%02x\n",
 			mi_cmd_set_name(type), bl_lvl, tx_buf[1], tx_buf[2]);
 
 	return 0;
@@ -1833,7 +1833,7 @@ int mi_dsi_panel_write_dsi_cmd_set(struct dsi_panel *panel, int type)
 		DISP_ERROR("[%s] No commands to be sent\n", mi_cmd_set_name(type));
 		rc = -EAGAIN;
 	} else {
-		DISP_INFO("set cmds [%s]\n", mi_cmd_set_name(type));
+		DISP_DEBUG("set cmds [%s]\n", mi_cmd_set_name(type));
 		rc = mi_dsi_panel_tx(panel, type);
 	}
 	mutex_unlock(&panel->panel_lock);
@@ -2384,7 +2384,7 @@ int mi_dsi_panel_set_disp_param(struct dsi_panel *panel, struct disp_feature_ctl
 		mi_cfg->feature_val[DISP_FEATURE_COLOR_INVERT] = ctl->feature_val;
 		break;
 	case DISP_FEATURE_DC_BACKLIGHT:
-		DISP_INFO("DC backlight:%d\n", ctl->feature_val);
+		DISP_DEBUG("DC backlight:%d\n", ctl->feature_val);
 		mi_dsi_panel_dcs_set_bl(panel, ctl->feature_val);
 		break;
 	case DISP_FEATURE_GIR:
@@ -2437,7 +2437,7 @@ int mi_dsi_panel_get_feature_val(struct dsi_panel *panel,
 		panel->mi_cfg->feature_val[ctl->feature_id] : 0;
 	mutex_unlock(&panel->panel_lock);
 
-	DISP_INFO("%s: %d\n", get_disp_feature_id_name(ctl->feature_id),
+	DISP_DEBUG("%s: %d\n", get_disp_feature_id_name(ctl->feature_id),
 			ctl->feature_val);
 
 	return 0;

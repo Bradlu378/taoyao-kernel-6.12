@@ -6304,8 +6304,9 @@ static void sde_kms_irq_affinity_notify(
 	mutex_lock(&priv->phandle.phandle_lock);
 
 	_sde_kms_remove_pm_qos_irq_request(sde_kms, &sde_kms->irq_cpu_mask);
+	cpumask_copy(&sde_kms->irq_cpu_mask, mask);
 
-	// request vote with updated irq cpu mask
+	/* request vote with updated irq cpu mask */
 	if (atomic_read(&sde_kms->irq_vote_count))
 		_sde_kms_update_pm_qos_irq_request(sde_kms, mask);
 
@@ -7044,6 +7045,10 @@ static int sde_kms_hw_init(struct msm_kms *kms)
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 19, 0))
 	dev->mode_config.allow_fb_modifiers = true;
 #endif
+
+	if (sde_kms->catalog && sde_kms->catalog->perf.cpu_mask)
+		cpumask_copy(&sde_kms->irq_cpu_mask,
+			     to_cpumask(&sde_kms->catalog->perf.cpu_mask));
 
 	if (IS_DISP_OP_HWIO(priv->disp_op)) {
 		sde_kms->affinity_notify.notify = sde_kms_irq_affinity_notify;
