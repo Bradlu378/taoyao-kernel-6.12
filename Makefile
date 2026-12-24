@@ -1236,6 +1236,12 @@ quiet_cmd_headers_install = INSTALL $(INSTALL_HDR_PATH)/include
 PHONY += headers_install
 headers_install: headers
 	$(call cmd,headers_install)
+ifeq ($(TAOYAO_ANDROID_UAPI):$(SRCARCH):$(KBUILD_EXTMOD),1:arm64:)
+	# Android uses one export for both ABIs. Let Bionic supply its signal ABI.
+	$(Q)rm -f "$(INSTALL_HDR_PATH)/include/asm/sigcontext.h" \
+		"$(INSTALL_HDR_PATH)/include/asm/signal.h" \
+		"$(INSTALL_HDR_PATH)/include/asm-generic/signal.h"
+endif
 
 headers:
 ifeq ($(KBUILD_EXTMOD),)
