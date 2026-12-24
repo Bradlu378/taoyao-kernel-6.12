@@ -21,9 +21,13 @@
 #include <linux/file.h>
 #include <linux/nls.h>
 #include <linux/sched/signal.h>
+#include <linux/sched/xacct.h>
 #include <linux/fileattr.h>
 #include <linux/fadvise.h>
 #include <linux/iomap.h>
+#include <linux/dma-buf.h>
+#include <linux/fsnotify.h>
+#include <linux/vmalloc.h>
 
 #include "f2fs.h"
 #include "node.h"
@@ -38,23 +42,71 @@
 #undef CREATE_TRACE_POINTS
 #include <trace/hooks/fs.h>
 
-static void f2fs_zero_post_eof_page(struct inode *inode,
-					loff_t new_size, bool lock)
+MODULE_IMPORT_NS(DMA_BUF);
+
+static int fill_zero(struct inode *inode, pgoff_t index,
+					loff_t start, loff_t len);
+
+static int do_zero_post_eof_page(struct inode *inode, loff_t new_size)
 {
 	loff_t old_size = i_size_read(inode);
+	unsigned int offset, len;
+	pgoff_t index;
+	int err;
+
+	offset = old_size & (PAGE_SIZE - 1);
+
+	if (!offset)
+		return 0;
+
+	len = min_t(loff_t, PAGE_SIZE - offset, new_size - old_size);
+	index = old_size >> PAGE_SHIFT;
+
+	if (f2fs_has_inline_data(inode)) {
+		/* data post eof should be always zero */
+		if (new_size <= MAX_INLINE_DATA(inode))
+			return 0;
+		err = f2fs_convert_inline_inode(inode);
+		if (err)
+			return err;
+	}
+
+	err = fill_zero(inode, index, offset, len);
+	if (err)
+		return err;
+	return filemap_write_and_wait_range(inode->i_mapping,
+				old_size, old_size + len - 1);
+}
+
+static int f2fs_zero_post_eof_page(struct inode *inode,
+					loff_t new_size, bool lock, bool writeback)
+{
+	loff_t old_size = i_size_read(inode);
+	bool strict =
+		F2FS_OPTION(F2FS_I_SB(inode)).fsync_mode == FSYNC_MODE_STRICT;
 
 	if (old_size >= new_size)
-		return;
+		return 0;
 
-	if (mapping_empty(inode->i_mapping))
-		return;
+	if (!strict && mapping_empty(inode->i_mapping))
+		return 0;
 
 	if (lock)
 		filemap_invalidate_lock(inode->i_mapping);
 	/* zero or drop pages only in range of [old_size, new_size] */
-	truncate_inode_pages_range(inode->i_mapping, old_size, new_size);
+	truncate_inode_pages_range(inode->i_mapping, old_size, new_size - 1);
 	if (lock)
 		filemap_invalidate_unlock(inode->i_mapping);
+
+	if (!writeback || !strict)
+		return 0;
+	/*
+	 * In fsync_mode=strict, when we expand an unaligned EOF size, we
+	 * should zero post EOF data and writeback the data immediately,
+	 * so that it can avoid exposing stale data after metadata flush
+	 * and POR.
+	 */
+	return do_zero_post_eof_page(inode, new_size);
 }
 
 static vm_fault_t f2fs_filemap_fault(struct vm_fault *vmf)
@@ -126,10 +178,24 @@ static vm_fault_t f2fs_vm_page_mkwrite(struct vm_fault *vmf)
 
 	f2fs_bug_on(sbi, f2fs_has_inline_data(inode));
 
-	f2fs_zero_post_eof_page(inode, (folio->index + 1) << PAGE_SHIFT, true);
+	err = f2fs_zero_post_eof_page(inode,
+		(folio->index + 1) << PAGE_SHIFT, true, false);
+	if (err)
+		goto out_pagefault;
 
 	file_update_time(vmf->vma->vm_file);
 	filemap_invalidate_lock_shared(inode->i_mapping);
+
+	/*
+	 * mmap stores bypass the COW inode and would break atomicity. Check
+	 * under invalidate_lock: f2fs_ioc_start_atomic_write() holds it while
+	 * flushing dirty folios and setting FI_ATOMIC_FILE, so either it sees
+	 * our dirty folio and writes it back, or we see the flag.
+	 */
+	if (unlikely(f2fs_is_atomic_file(inode))) {
+		err = -EOPNOTSUPP;
+		goto out_sem;
+	}
 
 	folio_lock(folio);
 	/*
@@ -168,12 +234,6 @@ static vm_fault_t f2fs_vm_page_mkwrite(struct vm_fault *vmf)
 	/* wait for GCed page writeback via META_MAPPING */
 	f2fs_wait_on_block_writeback(inode, dn.data_blkaddr);
 
-	/*
-	 * check to see if the page is mapped already (no holes)
-	 */
-	if (folio_test_mappedtodisk(folio))
-		goto out_sem;
-
 	/* page is wholly or partially inside EOF */
 	if (((loff_t)(folio->index + 1) << PAGE_SHIFT) > isize) {
 		loff_t offset;
@@ -188,7 +248,7 @@ static vm_fault_t f2fs_vm_page_mkwrite(struct vm_fault *vmf)
 
 out_sem:
 	filemap_invalidate_unlock_shared(inode->i_mapping);
-
+out_pagefault:
 	sb_end_pagefault(inode->i_sb);
 out:
 	ret = vmf_fs_error(err);
@@ -294,6 +354,9 @@ static int f2fs_do_sync_file(struct file *file, loff_t start, loff_t end,
 		.for_reclaim = 0,
 	};
 	unsigned int seq_id = 0;
+	bool force_flush = false;
+
+	trace_android_vh_f2fs_fsync_need_flush(inode, datasync, atomic, &force_flush);
 
 	if (unlikely(f2fs_readonly(inode->i_sb)))
 		return 0;
@@ -406,7 +469,7 @@ sync_nodes:
 	f2fs_remove_ino_entry(sbi, ino, APPEND_INO);
 	clear_inode_flag(inode, FI_APPEND_WRITE);
 flush_out:
-	if (!atomic && F2FS_OPTION(sbi).fsync_mode != FSYNC_MODE_NOBARRIER)
+	if (!atomic && (F2FS_OPTION(sbi).fsync_mode != FSYNC_MODE_NOBARRIER || force_flush))
 		ret = f2fs_issue_flush(sbi, inode->i_ino);
 	if (!ret) {
 		f2fs_remove_ino_entry(sbi, ino, UPDATE_INO);
@@ -1024,15 +1087,12 @@ int f2fs_getattr(struct mnt_idmap *idmap, const struct path *path,
 		stat->attributes |= STATX_ATTR_IMMUTABLE;
 	if (flags & F2FS_NODUMP_FL)
 		stat->attributes |= STATX_ATTR_NODUMP;
-	if (IS_VERITY(inode))
-		stat->attributes |= STATX_ATTR_VERITY;
 
 	stat->attributes_mask |= (STATX_ATTR_COMPRESSED |
 				  STATX_ATTR_APPEND |
 				  STATX_ATTR_ENCRYPTED |
 				  STATX_ATTR_IMMUTABLE |
-				  STATX_ATTR_NODUMP |
-				  STATX_ATTR_VERITY);
+				  STATX_ATTR_NODUMP);
 
 	generic_fillattr(idmap, request_mask, inode, stat);
 
@@ -1075,9 +1135,10 @@ int f2fs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 {
 	struct inode *inode = d_inode(dentry);
 	struct f2fs_inode_info *fi = F2FS_I(inode);
+	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
 	int err;
 
-	if (unlikely(f2fs_cp_error(F2FS_I_SB(inode))))
+	if (unlikely(f2fs_cp_error(sbi)))
 		return -EIO;
 
 	err = setattr_prepare(idmap, dentry, attr);
@@ -1085,10 +1146,6 @@ int f2fs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 		return err;
 
 	err = fscrypt_prepare_setattr(dentry, attr);
-	if (err)
-		return err;
-
-	err = fsverity_prepare_setattr(dentry, attr);
 	if (err)
 		return err;
 
@@ -1108,6 +1165,23 @@ int f2fs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 			!IS_ALIGNED(attr->ia_size,
 			F2FS_BLK_TO_BYTES(fi->i_cluster_size)))
 			return -EINVAL;
+
+		if (f2fs_is_pinned_file(inode)) {
+			/*
+			 * It may break section-aligned fallocate recovery
+			 * mechanism, so do not allow larger size truncation.
+			 */
+			if (attr->ia_size > i_size_read(inode))
+				return -EINVAL;
+			/*
+			 * To prevent scattered pin block generation, we don't
+			 * allow smaller/equal size unaligned truncation for
+			 * pinned file.
+			 */
+			else if (!IS_ALIGNED(attr->ia_size,
+				F2FS_BLK_TO_BYTES(CAP_BLKS_PER_SEC(sbi))))
+				return -EINVAL;
+		}
 	}
 
 	if (is_quota_modification(idmap, inode, attr)) {
@@ -1119,12 +1193,11 @@ int f2fs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 	    i_gid_needs_update(idmap, attr, inode)) {
 		struct f2fs_lock_context lc;
 
-		f2fs_lock_op(F2FS_I_SB(inode), &lc);
+		f2fs_lock_op(sbi, &lc);
 		err = dquot_transfer(idmap, inode, attr);
 		if (err) {
-			set_sbi_flag(F2FS_I_SB(inode),
-					SBI_QUOTA_NEED_REPAIR);
-			f2fs_unlock_op(F2FS_I_SB(inode), &lc);
+			set_sbi_flag(sbi, SBI_QUOTA_NEED_REPAIR);
+			f2fs_unlock_op(sbi, &lc);
 			return err;
 		}
 		/*
@@ -1134,7 +1207,7 @@ int f2fs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 		i_uid_update(idmap, attr, inode);
 		i_gid_update(idmap, attr, inode);
 		f2fs_mark_inode_dirty_sync(inode, true);
-		f2fs_unlock_op(F2FS_I_SB(inode), &lc);
+		f2fs_unlock_op(sbi, &lc);
 	}
 
 	if (attr->ia_valid & ATTR_SIZE) {
@@ -1160,8 +1233,12 @@ int f2fs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 		f2fs_down_write(&fi->i_gc_rwsem[WRITE]);
 		filemap_invalidate_lock(inode->i_mapping);
 
-		if (attr->ia_size > old_size)
-			f2fs_zero_post_eof_page(inode, attr->ia_size, false);
+		if (attr->ia_size > old_size) {
+			err = f2fs_zero_post_eof_page(inode,
+				attr->ia_size, false, true);
+			if (err)
+				goto err_out;
+		}
 		truncate_setsize(inode, attr->ia_size);
 
 		if (attr->ia_size <= old_size)
@@ -1170,6 +1247,7 @@ int f2fs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 		 * do not trim all blocks after i_size if target size is
 		 * larger than i_size.
 		 */
+err_out:
 		filemap_invalidate_unlock(inode->i_mapping);
 		f2fs_up_write(&fi->i_gc_rwsem[WRITE]);
 		if (err)
@@ -1197,7 +1275,7 @@ int f2fs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 	f2fs_mark_inode_dirty_sync(inode, true);
 
 	/* inode change will produce dirty node pages flushed by checkpoint */
-	f2fs_balance_fs(F2FS_I_SB(inode), true);
+	f2fs_balance_fs(sbi, true);
 
 	return err;
 }
@@ -1281,7 +1359,9 @@ static int f2fs_punch_hole(struct inode *inode, loff_t offset, loff_t len)
 	if (ret)
 		return ret;
 
-	f2fs_zero_post_eof_page(inode, offset + len, true);
+	ret = f2fs_zero_post_eof_page(inode, offset + len, true, false);
+	if (ret)
+		return ret;
 
 	pg_start = ((unsigned long long) offset) >> PAGE_SHIFT;
 	pg_end = ((unsigned long long) offset + len) >> PAGE_SHIFT;
@@ -1568,7 +1648,9 @@ static int f2fs_do_collapse(struct inode *inode, loff_t offset, loff_t len)
 	f2fs_down_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
 	filemap_invalidate_lock(inode->i_mapping);
 
-	f2fs_zero_post_eof_page(inode, offset + len, false);
+	ret = f2fs_zero_post_eof_page(inode, offset + len, false, false);
+	if (ret)
+		goto out_unlock;
 
 	f2fs_lock_op(sbi, &lc);
 	f2fs_drop_extent_tree(inode);
@@ -1576,6 +1658,7 @@ static int f2fs_do_collapse(struct inode *inode, loff_t offset, loff_t len)
 	ret = __exchange_data_block(inode, inode, end, start, nrpages - end, true);
 	f2fs_unlock_op(sbi, &lc);
 
+out_unlock:
 	filemap_invalidate_unlock(inode->i_mapping);
 	f2fs_up_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
 	return ret;
@@ -1608,11 +1691,14 @@ static int f2fs_collapse_range(struct inode *inode, loff_t offset, loff_t len)
 
 	/* write out all moved pages, if possible */
 	filemap_invalidate_lock(inode->i_mapping);
-	filemap_write_and_wait_range(inode->i_mapping, offset, LLONG_MAX);
+	ret = filemap_write_and_wait_range(inode->i_mapping, offset, LLONG_MAX);
+	if (ret)
+		goto out_unlock;
 	truncate_pagecache(inode, offset);
 
 	new_size = i_size_read(inode) - len;
 	ret = f2fs_truncate_blocks(inode, new_size, true);
+out_unlock:
 	filemap_invalidate_unlock(inode->i_mapping);
 	if (!ret)
 		f2fs_i_size_write(inode, new_size);
@@ -1694,7 +1780,9 @@ static int f2fs_zero_range(struct inode *inode, loff_t offset, loff_t len,
 	if (ret)
 		return ret;
 
-	f2fs_zero_post_eof_page(inode, offset + len, true);
+	ret = f2fs_zero_post_eof_page(inode, offset + len, true, false);
+	if (ret)
+		return ret;
 
 	pg_start = ((unsigned long long) offset) >> PAGE_SHIFT;
 	pg_end = ((unsigned long long) offset + len) >> PAGE_SHIFT;
@@ -1829,7 +1917,9 @@ static int f2fs_insert_range(struct inode *inode, loff_t offset, loff_t len)
 	f2fs_down_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
 	filemap_invalidate_lock(mapping);
 
-	f2fs_zero_post_eof_page(inode, offset + len, false);
+	ret = f2fs_zero_post_eof_page(inode, offset + len, false, false);
+	if (ret)
+		goto out_unlock;
 	truncate_pagecache(inode, offset);
 
 	while (!ret && idx > pg_start) {
@@ -1847,6 +1937,7 @@ static int f2fs_insert_range(struct inode *inode, loff_t offset, loff_t len)
 					idx + delta, nr, false);
 		f2fs_unlock_op(sbi, &lc);
 	}
+out_unlock:
 	filemap_invalidate_unlock(mapping);
 	f2fs_up_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
 	if (ret)
@@ -1889,7 +1980,9 @@ static int f2fs_expand_inode_data(struct inode *inode, loff_t offset,
 	if (err)
 		return err;
 
-	f2fs_zero_post_eof_page(inode, offset + len, true);
+	err = f2fs_zero_post_eof_page(inode, offset + len, true, true);
+	if (err)
+		return err;
 
 	f2fs_balance_fs(sbi, true);
 
@@ -1910,8 +2003,9 @@ static int f2fs_expand_inode_data(struct inode *inode, loff_t offset,
 		block_t sec_len;
 
 		if (map.m_lblk % sec_blks) {
-			map.m_lblk = rounddown(map.m_lblk, sec_blks);
-			map.m_len = pg_end - map.m_lblk;
+			pg_start = rounddown(map.m_lblk, sec_blks);
+			map.m_lblk = pg_start;
+			map.m_len = pg_end - pg_start;
 			if (off_end)
 				map.m_len++;
 		}
@@ -2022,9 +2116,11 @@ static long f2fs_fallocate(struct file *file, int mode,
 
 	/*
 	 * Pinned file should not support partial truncation since the block
-	 * can be used by applications.
+	 * can be used by applications. Atomic files should not either, since
+	 * these modify the original inode directly and break atomicity.
 	 */
-	if ((f2fs_compressed_file(inode) || f2fs_is_pinned_file(inode)) &&
+	if ((f2fs_compressed_file(inode) || f2fs_is_pinned_file(inode) ||
+	     f2fs_is_atomic_file(inode)) &&
 		(mode & (FALLOC_FL_PUNCH_HOLE | FALLOC_FL_COLLAPSE_RANGE |
 			FALLOC_FL_ZERO_RANGE | FALLOC_FL_INSERT_RANGE))) {
 		ret = -EOPNOTSUPP;
@@ -2323,6 +2419,8 @@ static int f2fs_ioc_start_atomic_write(struct file *filp, bool truncate)
 
 	f2fs_down_write(&fi->i_gc_rwsem[WRITE]);
 	f2fs_down_write(&fi->i_gc_rwsem[READ]);
+	/* serialize with f2fs_vm_page_mkwrite(), see the comment there */
+	filemap_invalidate_lock(inode->i_mapping);
 
 	/*
 	 * Should wait end_io to count F2FS_WB_CP_DATA correctly by
@@ -2371,13 +2469,14 @@ static int f2fs_ioc_start_atomic_write(struct file *filp, bool truncate)
 	fi->original_i_size = isize;
 	if (truncate) {
 		set_inode_flag(inode, FI_ATOMIC_REPLACE);
-		truncate_inode_pages_final(inode->i_mapping);
+		truncate_inode_pages(inode->i_mapping, 0);
 		f2fs_i_size_write(inode, 0);
 		isize = 0;
 	}
 	f2fs_i_size_write(fi->cow_inode, isize);
 
 out_unlock:
+	filemap_invalidate_unlock(inode->i_mapping);
 	f2fs_up_write(&fi->i_gc_rwsem[READ]);
 	f2fs_up_write(&fi->i_gc_rwsem[WRITE]);
 	if (ret)
@@ -2944,8 +3043,8 @@ static int f2fs_defragment_range(struct f2fs_sb_info *sbi,
 
 	/* writeback all dirty pages in the range */
 	err = filemap_write_and_wait_range(inode->i_mapping,
-						pg_start << PAGE_SHIFT,
-						(pg_end << PAGE_SHIFT) - 1);
+						(loff_t)pg_start << PAGE_SHIFT,
+						((loff_t)pg_end << PAGE_SHIFT) - 1);
 	if (err)
 		goto out;
 
@@ -3086,6 +3185,9 @@ static int f2fs_ioc_defragment(struct file *filp, unsigned long arg)
 	if (f2fs_readonly(sbi->sb))
 		return -EROFS;
 
+	if (IS_DEVICE_ALIASING(inode))
+		return -EOPNOTSUPP;
+
 	if (copy_from_user(&range, (struct f2fs_defragment __user *)arg,
 							sizeof(range)))
 		return -EFAULT;
@@ -3124,8 +3226,9 @@ static int f2fs_move_file_range(struct file *file_in, loff_t pos_in,
 	struct inode *dst = file_inode(file_out);
 	struct f2fs_sb_info *sbi = F2FS_I_SB(src);
 	struct f2fs_lock_context lc;
-	size_t olen = len, dst_max_i_size = 0;
-	size_t dst_osize;
+	size_t olen = len;
+	loff_t dst_max_i_size = 0;
+	loff_t dst_osize, dst_end;
 	int ret;
 
 	if (file_in->f_path.mnt != file_out->f_path.mnt ||
@@ -3138,7 +3241,8 @@ static int f2fs_move_file_range(struct file *file_in, loff_t pos_in,
 	if (!S_ISREG(src->i_mode) || !S_ISREG(dst->i_mode))
 		return -EINVAL;
 
-	if (IS_ENCRYPTED(src) || IS_ENCRYPTED(dst))
+	if (IS_ENCRYPTED(src) || IS_ENCRYPTED(dst) ||
+		IS_DEVICE_ALIASING(src) || IS_DEVICE_ALIASING(dst))
 		return -EOPNOTSUPP;
 
 	if (pos_out < 0 || pos_in < 0)
@@ -3147,8 +3251,6 @@ static int f2fs_move_file_range(struct file *file_in, loff_t pos_in,
 	if (src == dst) {
 		if (pos_in == pos_out)
 			return 0;
-		if (pos_out > pos_in && pos_out < pos_in + len)
-			return -EINVAL;
 	}
 
 	inode_lock(src);
@@ -3174,6 +3276,8 @@ static int f2fs_move_file_range(struct file *file_in, loff_t pos_in,
 		goto out_unlock;
 	if (len == 0)
 		olen = len = src->i_size - pos_in;
+	if (src == dst && pos_out > pos_in && pos_out < pos_in + len)
+		goto out_unlock;
 	if (pos_in + len == src->i_size)
 		len = ALIGN(src->i_size, F2FS_BLKSIZE) - pos_in;
 	if (len == 0) {
@@ -3182,8 +3286,15 @@ static int f2fs_move_file_range(struct file *file_in, loff_t pos_in,
 	}
 
 	dst_osize = dst->i_size;
-	if (pos_out + olen > dst->i_size)
-		dst_max_i_size = pos_out + olen;
+	if (olen > LLONG_MAX - pos_out)
+		goto out_unlock;
+	dst_end = pos_out + olen;
+	if (dst_end > dst->i_size) {
+		ret = inode_newsize_ok(dst, dst_end);
+		if (ret)
+			goto out_unlock;
+		dst_max_i_size = dst_end;
+	}
 
 	/* verify the end result is block aligned */
 	if (!IS_ALIGNED(pos_in, F2FS_BLKSIZE) ||
@@ -4656,6 +4767,375 @@ out:
 	return ret;
 }
 
+/*
+ * The range is read in chunks with up to depth async direct I/Os in flight,
+ * F2FS_DMABUF_DEF_DEPTH unless the caller asks for another depth. Chunks keep
+ * bios small: a kvec of physically contiguous pages makes huge bios, and every
+ * split of a bio makes blk-crypto check every page of the rest again. The CPU
+ * moves a finished chunk while the next ones are read.
+ */
+#define F2FS_DMABUF_CHUNK	SZ_4M
+#define F2FS_DMABUF_DEF_DEPTH	4
+#define F2FS_DMABUF_MAX_DEPTH	32
+
+struct f2fs_dmabuf_chunk {
+	struct kiocb iocb;
+	struct iov_iter iter;
+	struct completion done;
+	ssize_t ret;
+	u64 off;		/* offset in the read range */
+	u64 len;
+};
+
+static void f2fs_dmabuf_chunk_done(struct kiocb *iocb, long ret)
+{
+	struct f2fs_dmabuf_chunk *c =
+		container_of(iocb, struct f2fs_dmabuf_chunk, iocb);
+
+	c->ret = ret;
+	complete(&c->done);
+}
+
+/*
+ * reads the next len bytes of iter at pos, returns true if the read was queued
+ * and will complete asynchronously
+ */
+static bool f2fs_dmabuf_chunk_issue(struct f2fs_dmabuf_chunk *c,
+				    struct file *filp, struct iov_iter *iter,
+				    loff_t pos, u64 off, u64 len)
+{
+	ssize_t ret;
+
+	c->off = off;
+	c->len = len;
+	c->iter = *iter;
+	iov_iter_truncate(&c->iter, len);
+	iov_iter_advance(iter, len);
+	init_completion(&c->done);
+	init_sync_kiocb(&c->iocb, filp);
+	c->iocb.ki_pos = pos;
+	/* a buffered fallback must not leave the page cache populated */
+	c->iocb.ki_flags |= IOCB_DIRECT | IOCB_DONTCACHE;
+	c->iocb.ki_complete = f2fs_dmabuf_chunk_done;
+
+	ret = vfs_iocb_iter_read(filp, &c->iocb, &c->iter);
+	if (ret == -EIOCBQUEUED)
+		return true;
+	f2fs_dmabuf_chunk_done(&c->iocb, ret);
+	return false;
+}
+
+/*
+ * A chunk came back short. A buffered read returns what it read before an
+ * error, so read the rest again synchronously to get that error. The read
+ * starts at the block that the chunk stopped in, so that it is block aligned.
+ * Returns 0 when the chunk is complete, and -EINVAL when the file ends before
+ * need.
+ */
+static int f2fs_dmabuf_chunk_reread(struct f2fs_dmabuf_chunk *c,
+				    struct file *filp, const struct kvec *iov,
+				    unsigned int nr, u64 total, loff_t start,
+				    u64 need)
+{
+	u64 blksize = i_blocksize(file_inode(filp));
+	u64 done = c->ret, from;
+	ssize_t ret;
+
+	while (done < c->len && c->off + done < need) {
+		from = round_down(done, blksize);
+		iov_iter_kvec(&c->iter, ITER_DEST, iov, nr, total);
+		iov_iter_advance(&c->iter, c->off + from);
+		iov_iter_truncate(&c->iter, c->len - from);
+		init_sync_kiocb(&c->iocb, filp);
+		c->iocb.ki_pos = start + c->off + from;
+		c->iocb.ki_flags |= IOCB_DIRECT | IOCB_DONTCACHE;
+
+		ret = vfs_iocb_iter_read(filp, &c->iocb, &c->iter);
+		if (ret < 0)
+			return ret;
+		/* no progress, the file ends here */
+		if (from + ret <= done)
+			return -EINVAL;
+		done = from + ret;
+	}
+	return 0;
+}
+
+/*
+ * The exporters in f2fs_dmabuf_exporters[] must vmap memory that has struct
+ * pages. The block layer gets the pages of a kvec with vmalloc_to_page() or
+ * virt_to_page(), and the layers below it may access them through the linear
+ * map, so check that every page is in the linear map. MEMBLOCK_NOMAP memory,
+ * for example, is not.
+ */
+static bool f2fs_dmabuf_pages_ok(const u8 *addr, u64 len)
+{
+	const u8 *p = PTR_ALIGN_DOWN(addr, PAGE_SIZE);
+	const u8 *end = addr + len;
+	struct page *page;
+	unsigned long pfn;
+
+	for (; p < end; p += PAGE_SIZE) {
+		if (is_vmalloc_addr(p))
+			page = vmalloc_to_page(p);
+		else if (virt_addr_valid(p))
+			page = virt_to_page(p);
+		else
+			return false;
+		if (!page)
+			return false;
+		pfn = page_to_pfn(page);
+		if (!pfn_valid(pfn) || PageHighMem(page) ||
+		    is_zone_device_page(page) ||
+		    !virt_addr_valid(page_address(page)))
+			return false;
+		cond_resched();
+	}
+	return true;
+}
+
+/*
+ * The direct I/O writes the pages of the dma_buf, so the exporter must back
+ * the dma_buf with struct pages, keep them allocated and in place until the
+ * dma_buf is released, and vmap them as cached normal memory. f2fs cannot
+ * check that, so only the exporters that are known to do so are accepted.
+ * exp_name is set by the exporter when it exports the dma_buf, and userspace
+ * cannot change it.
+ */
+static const char * const f2fs_dmabuf_exporters[] = {
+	"system",
+	"edge-compute",
+};
+
+static bool f2fs_dmabuf_exporter_ok(const struct dma_buf *dmabuf)
+{
+	return dmabuf->exp_name &&
+	       match_string(f2fs_dmabuf_exporters,
+			    ARRAY_SIZE(f2fs_dmabuf_exporters),
+			    dmabuf->exp_name) >= 0;
+}
+
+/*
+ * F2FS_IOC_LOAD_DMABUF: direct read of a file range into a dma_buf.
+ *
+ * The dma_buf is mapped with dma_buf_vmap(), and inside
+ * dma_buf_begin/end_cpu_access() the file range is read into that mapping
+ * with vfs_iocb_iter_read() and IOCB_DIRECT, so the storage DMA writes the
+ * buffer and the data does not go through the page cache. What the CPU has to
+ * write, like zeroes for holes or a buffered fallback for files that cannot
+ * use direct I/O, goes through the same mapping.
+ *
+ * Only a dma_buf from an exporter in f2fs_dmabuf_exporters[] is accepted, and
+ * any other gets -EOPNOTSUPP. In addition, the mapping must be page aligned
+ * and not I/O memory, and every page of the range must be in the linear map.
+ *
+ * Direct I/O needs block alignment, so when file_offset, dmabuf_offset or len
+ * is not block aligned:
+ *  - the partial first block and up to two blocks at the end are read into a
+ *    bounce buffer, and
+ *  - if file_offset and dmabuf_offset are at different offsets in a block, the
+ *    middle is read to the next block aligned place in the dma_buf and then
+ *    moved back to where it belongs.
+ * The read never writes the dma_buf outside the requested range. It is done in
+ * F2FS_DMABUF_CHUNK chunks, and each chunk is moved while the next are read.
+ * A fatal signal stops issuing chunks; the ones in flight are waited for.
+ */
+static int f2fs_ioc_load_dmabuf(struct file *filp, unsigned long arg)
+{
+	struct inode *inode = file_inode(filp);
+	u64 blksize = i_blocksize(inode);
+	struct f2fs_load_dmabuf req;
+	struct dma_buf *dmabuf;
+	struct iosys_map map;
+	struct page *bounce = NULL;
+	struct f2fs_dmabuf_chunk *chunks = NULL;
+	struct kvec iov[3];
+	struct iov_iter iter;
+	unsigned int nr = 0, issued = 0, finished = 0, depth;
+	u64 total, hb, off = 0;
+	u64 head, start, end, mid, dst, land, nmid, ntail, tboff, nbounce;
+	u64 need, isize;
+	u8 *va, *b = NULL;
+	bool queued = false;
+	int err, err2;
+
+	if (copy_from_user(&req, (void __user *)arg, sizeof(req)))
+		return -EFAULT;
+	if (req.flags || req.reserved || !req.len ||
+	    req.depth > F2FS_DMABUF_MAX_DEPTH)
+		return -EINVAL;
+	depth = req.depth ? req.depth : F2FS_DMABUF_DEF_DEPTH;
+	if (!(filp->f_mode & FMODE_READ))
+		return -EBADF;
+	if (!S_ISREG(inode->i_mode))
+		return -EINVAL;
+	if (req.file_offset >= inode->i_sb->s_maxbytes)
+		return -EINVAL;
+
+	dmabuf = dma_buf_get(req.dmabuf_fd);
+	if (IS_ERR(dmabuf))
+		return PTR_ERR(dmabuf);
+
+	err = -EOPNOTSUPP;
+	if (!f2fs_dmabuf_exporter_ok(dmabuf))
+		goto out_put;
+	err = -EBADF;
+	if (!(dmabuf->file->f_mode & FMODE_WRITE))
+		goto out_put;
+	/* the LSM and fsnotify checks for writing the dma_buf */
+	err = rw_verify_area(WRITE, dmabuf->file, NULL, 0);
+	if (err)
+		goto out_put;
+	err = -EINVAL;
+	if (req.dmabuf_offset > dmabuf->size ||
+	    req.len > dmabuf->size - req.dmabuf_offset)
+		goto out_put;
+	isize = i_size_read(inode);
+	if (req.file_offset >= isize || req.len > isize - req.file_offset)
+		goto out_put;
+
+	/*
+	 * File range [start, end) is read: [start, mid) into the bounce buffer
+	 * if file_offset is not block aligned, then nmid bytes to land in the
+	 * dma_buf, then ntail bytes into the bounce buffer. The data read to
+	 * land belongs at dst.
+	 */
+	head = req.file_offset & (blksize - 1);
+	start = req.file_offset - head;
+	end = round_up(req.file_offset + req.len, blksize);
+	mid = start + (head ? blksize : 0);
+	dst = req.dmabuf_offset + (mid - req.file_offset);
+	land = round_up(dst, blksize);
+	nmid = 0;
+	if (req.dmabuf_offset + req.len > land)
+		nmid = min(end - mid, round_down(req.dmabuf_offset + req.len -
+						 land, blksize));
+	ntail = end - mid - nmid;
+	tboff = head ? blksize : 0;	/* the tail follows the head block */
+	nbounce = tboff + ntail;
+
+	if (nbounce) {
+		err = -ENOMEM;
+		bounce = alloc_pages(GFP_KERNEL | __GFP_ZERO,
+				     get_order(nbounce));
+		if (!bounce)
+			goto out_put;
+		b = page_address(bounce);
+	}
+
+	err = dma_buf_vmap_unlocked(dmabuf, &map);
+	if (err) {
+		/* a dma_buf that the kernel cannot map is not supported */
+		if (err != -ENOMEM)
+			err = -EOPNOTSUPP;
+		goto out_free;
+	}
+	err = -EOPNOTSUPP;
+	if (map.is_iomem)
+		goto out_vunmap;
+	va = map.vaddr;
+	/* the whole range is checked once, before any I/O is issued */
+	if (!PAGE_ALIGNED(va) ||
+	    !f2fs_dmabuf_pages_ok(va + req.dmabuf_offset, req.len))
+		goto out_vunmap;
+	/* the mapping is accessed only inside begin/end_cpu_access */
+	err = dma_buf_begin_cpu_access(dmabuf, DMA_BIDIRECTIONAL);
+	if (err)
+		goto out_vunmap;
+
+	if (head)
+		iov[nr++] = (struct kvec){ b, blksize };
+	if (nmid)
+		iov[nr++] = (struct kvec){ va + land, nmid };
+	if (ntail)
+		iov[nr++] = (struct kvec){ b + tboff, ntail };
+	iov_iter_kvec(&iter, ITER_DEST, iov, nr, end - start);
+
+	total = end - start;
+	chunks = kcalloc(depth, sizeof(*chunks), GFP_KERNEL);
+	err = -ENOMEM;
+	if (!chunks)
+		goto out_end;
+	err = 0;
+	hb = head ? blksize : 0;	/* the middle starts after the head */
+	need = req.file_offset + req.len - start;
+
+	/* chunks are reaped in issue order so moves happen in order */
+	while (finished < issued || (off < total && !err)) {
+		struct f2fs_dmabuf_chunk *c;
+		u64 a, z;
+
+		while (off < total && !err &&
+		       issued - finished < depth) {
+			u64 n = min_t(u64, total - off, F2FS_DMABUF_CHUNK);
+
+			if (fatal_signal_pending(current)) {
+				err = -EINTR;
+				break;
+			}
+			c = &chunks[issued % depth];
+			if (f2fs_dmabuf_chunk_issue(c, filp, &iter,
+						    start + off, off, n))
+				queued = true;
+			else if (c->ret < 0)
+				err = c->ret;
+			issued++;
+			off += n;
+		}
+		if (finished == issued)
+			break;
+		c = &chunks[finished % depth];
+		wait_for_completion(&c->done);
+		finished++;
+		if (err)
+			continue;
+		if (c->ret < 0) {
+			err = c->ret;
+			continue;
+		}
+		if (c->ret < c->len && c->off + c->ret < need) {
+			err = f2fs_dmabuf_chunk_reread(c, filp, iov, nr, total,
+						       start, need);
+			if (err)
+				continue;
+		}
+		if (land == dst)
+			continue;
+		/* move the middle of this chunk, later chunks land behind it */
+		a = max(c->off, hb);
+		z = min(c->off + c->len, hb + nmid);
+		if (a < z)
+			memmove(va + dst + (a - hb), va + land + (a - hb),
+				z - a);
+	}
+
+	if (!err) {
+		if (head)
+			memcpy(va + req.dmabuf_offset, b + head,
+			       min(blksize - head, req.len));
+		if (ntail)
+			memcpy(va + dst + nmid, b + tboff,
+			       req.file_offset + req.len - mid - nmid);
+		/* vfs_iocb_iter_read() reports only the reads that completed */
+		if (queued)
+			fsnotify_access(filp);
+		add_rchar(current, req.len);
+	}
+	kfree(chunks);
+out_end:
+	err2 = dma_buf_end_cpu_access(dmabuf, DMA_BIDIRECTIONAL);
+	if (!err)
+		err = err2;
+out_vunmap:
+	dma_buf_vunmap_unlocked(dmabuf, &map);
+out_free:
+	if (bounce)
+		__free_pages(bounce, get_order(nbounce));
+out_put:
+	dma_buf_put(dmabuf);
+	return err;
+}
+
 static long __f2fs_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 {
 	switch (cmd) {
@@ -4746,6 +5226,8 @@ static long __f2fs_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		return f2fs_ioc_get_dev_alias_file(filp, arg);
 	case F2FS_IOC_IO_PRIO:
 		return f2fs_ioc_io_prio(filp, arg);
+	case F2FS_IOC_LOAD_DMABUF:
+		return f2fs_ioc_load_dmabuf(filp, arg);
 	default:
 		return -ENOTTY;
 	}
@@ -4758,7 +5240,9 @@ long f2fs_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 
 	if (unlikely(f2fs_cp_error(F2FS_I_SB(file_inode(filp)))))
 		return -EIO;
-	if (!f2fs_is_checkpoint_ready(F2FS_I_SB(file_inode(filp))))
+	/* F2FS_IOC_LOAD_DMABUF only reads, so like read() it needs no space */
+	if (cmd != F2FS_IOC_LOAD_DMABUF &&
+	    !f2fs_is_checkpoint_ready(F2FS_I_SB(file_inode(filp))))
 		return -ENOSPC;
 
 	trace_android_vh_f2fs_customized_ioctl(filp, cmd, arg, &ret, &ioctl_done);
@@ -4976,8 +5460,10 @@ static ssize_t f2fs_write_checks(struct kiocb *iocb, struct iov_iter *from)
 	if (err)
 		return err;
 
-	f2fs_zero_post_eof_page(inode,
-		iocb->ki_pos + iov_iter_count(from), true);
+	err = f2fs_zero_post_eof_page(inode,
+		iocb->ki_pos + iov_iter_count(from), true, true);
+	if (err)
+		return err;
 	return count;
 }
 
@@ -5124,7 +5610,7 @@ static void f2fs_flush_buffered_write(struct address_space *mapping,
 }
 
 static ssize_t f2fs_dio_write_iter(struct kiocb *iocb, struct iov_iter *from,
-				   bool *may_need_sync, bool overwrite)
+				   bool *may_need_sync)
 {
 	struct file *file = iocb->ki_filp;
 	struct inode *inode = file_inode(file);
@@ -5141,9 +5627,8 @@ static ssize_t f2fs_dio_write_iter(struct kiocb *iocb, struct iov_iter *from,
 
 	if (iocb->ki_flags & IOCB_NOWAIT) {
 		/* f2fs_convert_inline_inode() and block allocation can block */
-		if (!overwrite &&
-		    (f2fs_has_inline_data(inode) ||
-		     !f2fs_overwrite_io(inode, pos, count))) {
+		if (f2fs_has_inline_data(inode) ||
+		    !f2fs_overwrite_io(inode, pos, count)) {
 			ret = -EAGAIN;
 			goto out;
 		}
@@ -5158,11 +5643,9 @@ static ssize_t f2fs_dio_write_iter(struct kiocb *iocb, struct iov_iter *from,
 			goto out;
 		}
 	} else {
-		if (!overwrite) {
-			ret = f2fs_convert_inline_inode(inode);
-			if (ret)
-				goto out;
-		}
+		ret = f2fs_convert_inline_inode(inode);
+		if (ret)
+			goto out;
 
 		f2fs_down_read(&fi->i_gc_rwsem[WRITE]);
 		if (do_opu)
@@ -5175,15 +5658,15 @@ static ssize_t f2fs_dio_write_iter(struct kiocb *iocb, struct iov_iter *from,
 	 * F2FS_DIO_WRITE counter will be decremented correctly in all cases.
 	 */
 	inc_page_count(sbi, F2FS_DIO_WRITE);
-	dio_flags = overwrite ? IOMAP_DIO_OVERWRITE_ONLY : 0;
-	if (!overwrite && pos + count > i_size_read(inode))
+	dio_flags = 0;
+	if (pos + count > inode->i_size)
 		dio_flags |= IOMAP_DIO_FORCE_WAIT;
 	dio = __iomap_dio_rw(iocb, from, &f2fs_iomap_ops,
 			     &f2fs_iomap_dio_write_ops, dio_flags, NULL, 0);
 	if (IS_ERR_OR_NULL(dio)) {
 		ret = PTR_ERR_OR_ZERO(dio);
 		if (ret == -ENOTBLK)
-			ret = overwrite ? -EAGAIN : 0;
+			ret = 0;
 		if (ret != -EIOCBQUEUED)
 			dec_page_count(sbi, F2FS_DIO_WRITE);
 	} else {
@@ -5196,7 +5679,7 @@ static ssize_t f2fs_dio_write_iter(struct kiocb *iocb, struct iov_iter *from,
 
 	if (ret < 0)
 		goto out;
-	if (!overwrite && pos + ret > inode->i_size)
+	if (pos + ret > inode->i_size)
 		f2fs_i_size_write(inode, pos + ret);
 	if (!do_opu)
 		set_inode_flag(inode, FI_UPDATE_WRITE);
@@ -5204,13 +5687,6 @@ static ssize_t f2fs_dio_write_iter(struct kiocb *iocb, struct iov_iter *from,
 	if (iov_iter_count(from)) {
 		ssize_t ret2;
 		loff_t bufio_start_pos = iocb->ki_pos;
-
-		if (overwrite) {
-			if (ret == 0)
-				ret = -EAGAIN;
-			*may_need_sync = false;
-			goto out;
-		}
 
 		/*
 		 * The direct write was partial, so we need to fall back to a
@@ -5251,13 +5727,11 @@ static ssize_t f2fs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	const loff_t orig_pos = iocb->ki_pos;
 	const size_t orig_count = iov_iter_count(from);
 	loff_t target_size;
-	bool dio = false;
-	bool ilock_shared = false;
+	bool dio;
 	bool may_need_sync = true;
-	int preallocated = 0;
-	const loff_t pos = iocb->ki_pos;
-	const ssize_t count = iov_iter_count(from);
+	int preallocated;
 	ssize_t ret;
+	loff_t bufio_start_pos;
 
 	if (unlikely(f2fs_cp_error(F2FS_I_SB(inode)))) {
 		ret = -EIO;
@@ -5274,58 +5748,29 @@ static ssize_t f2fs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 		goto out;
 	}
 
-	if ((iocb->ki_flags & IOCB_DIRECT) &&
-	    !(iocb->ki_flags & IOCB_APPEND) &&
-	    count > 0 && !f2fs_lfs_mode(F2FS_I_SB(inode)) &&
-	    pos + count <= i_size_read(inode))
-		ilock_shared = true;
-
 	if (iocb->ki_flags & IOCB_NOWAIT) {
-		if (ilock_shared) {
-			if (!inode_trylock_shared(inode)) {
-				ret = -EAGAIN;
-				goto out;
-			}
-		} else if (!inode_trylock(inode)) {
+		if (!inode_trylock(inode)) {
 			ret = -EAGAIN;
 			goto out;
 		}
 	} else {
-		if (ilock_shared)
-			inode_lock_shared(inode);
-		else
-			inode_lock(inode);
-	}
-
-	if (ilock_shared) {
-		if (!IS_NOSEC(inode) || f2fs_has_inline_data(inode) ||
-		    f2fs_is_atomic_file(inode) ||
-		    !f2fs_should_use_dio(inode, iocb, from) ||
-		    iocb->ki_pos + iov_iter_count(from) > i_size_read(inode) ||
-		    !f2fs_overwrite_io(inode, iocb->ki_pos,
-				       iov_iter_count(from))) {
-			inode_unlock_shared(inode);
-			ilock_shared = false;
-			if (iocb->ki_flags & IOCB_NOWAIT) {
-				ret = -EAGAIN;
-				goto out;
-			}
-			inode_lock(inode);
-		}
-	}
-
-	if (!ilock_shared && f2fs_is_pinned_file(inode) &&
-	    !f2fs_overwrite_io(inode, pos, count)) {
-		ret = -EIO;
-		goto out_unlock;
+		inode_lock(inode);
 	}
 
 	ret = f2fs_write_checks(iocb, from);
 	if (ret <= 0)
 		goto out_unlock;
 
+	if (f2fs_is_pinned_file(inode) &&
+	    !f2fs_overwrite_io(inode, iocb->ki_pos, iov_iter_count(from))) {
+		ret = -EIO;
+		goto out_unlock;
+	}
+
+	bufio_start_pos = iocb->ki_pos;
+
 	/* Determine whether we will do a direct write or a buffered write. */
-	dio = ilock_shared ? true : f2fs_should_use_dio(inode, iocb, from);
+	dio = f2fs_should_use_dio(inode, iocb, from);
 
 	/* dio is not compatible w/ atomic write */
 	if (dio && f2fs_is_atomic_file(inode)) {
@@ -5335,8 +5780,7 @@ static ssize_t f2fs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 
 	/* Possibly preallocate the blocks for the write. */
 	target_size = iocb->ki_pos + iov_iter_count(from);
-	if (!ilock_shared)
-		preallocated = f2fs_preallocate_blocks(iocb, from, dio);
+	preallocated = f2fs_preallocate_blocks(iocb, from, dio);
 	if (preallocated < 0) {
 		ret = preallocated;
 	} else {
@@ -5346,55 +5790,28 @@ static ssize_t f2fs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 
 		/* Do the actual write. */
 		ret = dio ?
-			f2fs_dio_write_iter(iocb, from, &may_need_sync,
-					    ilock_shared) :
+			f2fs_dio_write_iter(iocb, from, &may_need_sync) :
 			f2fs_buffered_write_iter(iocb, from);
-
-		if (ilock_shared && ret == -EAGAIN &&
-		    !(iocb->ki_flags & IOCB_NOWAIT)) {
-			inode_unlock_shared(inode);
-			ilock_shared = false;
-			inode_lock(inode);
-			dio = f2fs_should_use_dio(inode, iocb, from);
-			if (dio && f2fs_is_atomic_file(inode)) {
-				ret = -EOPNOTSUPP;
-				goto out_unlock;
-			}
-			preallocated = f2fs_preallocate_blocks(iocb, from, dio);
-			if (preallocated < 0)
-				ret = preallocated;
-			else
-				ret = dio ?
-					f2fs_dio_write_iter(iocb, from,
-							    &may_need_sync,
-							    false) :
-					f2fs_buffered_write_iter(iocb, from);
-		}
 
 		if (trace_f2fs_datawrite_end_enabled())
 			trace_f2fs_datawrite_end(inode, orig_pos, ret);
 	}
 
-	if (!ilock_shared) {
-		/* Don't leave any preallocated blocks around past i_size. */
-		if (preallocated && i_size_read(inode) < target_size) {
-			f2fs_down_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
-			filemap_invalidate_lock(inode->i_mapping);
-			if (!f2fs_truncate(inode))
-				file_dont_truncate(inode);
-			filemap_invalidate_unlock(inode->i_mapping);
-			f2fs_up_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
-		} else {
+	/* Don't leave any preallocated blocks around past i_size. */
+	if (preallocated && i_size_read(inode) < target_size) {
+		f2fs_down_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
+		filemap_invalidate_lock(inode->i_mapping);
+		if (!f2fs_truncate(inode))
 			file_dont_truncate(inode);
-		}
-
-		clear_inode_flag(inode, FI_PREALLOCATED_ALL);
+		filemap_invalidate_unlock(inode->i_mapping);
+		f2fs_up_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
+	} else {
+		file_dont_truncate(inode);
 	}
+
+	clear_inode_flag(inode, FI_PREALLOCATED_ALL);
 out_unlock:
-	if (ilock_shared)
-		inode_unlock_shared(inode);
-	else
-		inode_unlock(inode);
+	inode_unlock(inode);
 out:
 	trace_f2fs_file_write_iter(inode, orig_pos, orig_count, ret);
 
@@ -5406,8 +5823,8 @@ out:
 	 */
 	if (ret > 0 && !dio && (iocb->ki_flags & IOCB_DIRECT))
 		f2fs_flush_buffered_write(iocb->ki_filp->f_mapping,
-					  orig_pos,
-					  orig_pos + ret - 1);
+					  bufio_start_pos,
+					  bufio_start_pos + ret - 1);
 
 	return ret;
 }
@@ -5510,7 +5927,9 @@ long f2fs_compat_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	if (unlikely(f2fs_cp_error(F2FS_I_SB(file_inode(file)))))
 		return -EIO;
-	if (!f2fs_is_checkpoint_ready(F2FS_I_SB(file_inode(file))))
+	/* F2FS_IOC_LOAD_DMABUF only reads, so like read() it needs no space */
+	if (cmd != F2FS_IOC_LOAD_DMABUF &&
+	    !f2fs_is_checkpoint_ready(F2FS_I_SB(file_inode(file))))
 		return -ENOSPC;
 
 	switch (cmd) {
@@ -5562,6 +5981,7 @@ long f2fs_compat_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	case F2FS_IOC_COMPRESS_FILE:
 	case F2FS_IOC_GET_DEV_ALIAS_FILE:
 	case F2FS_IOC_IO_PRIO:
+	case F2FS_IOC_LOAD_DMABUF:
 		break;
 	default:
 		return -ENOIOCTLCMD;
@@ -5588,6 +6008,5 @@ const struct file_operations f2fs_file_operations = {
 	.splice_read	= f2fs_file_splice_read,
 	.splice_write	= iter_file_splice_write,
 	.fadvise	= f2fs_file_fadvise,
-	.fop_flags	= FOP_BUFFER_RASYNC | FOP_DIO_PARALLEL_WRITE |
-			  FOP_DONTCACHE,
+	.fop_flags	= FOP_BUFFER_RASYNC | FOP_DONTCACHE,
 };

@@ -500,7 +500,6 @@ retry:
 		pkvm_release_ppage(ppage, true);
 		next = kvm_pinned_pages_iter_next(ppage, 0, ~(0UL));
 		kvm_pinned_pages_remove(ppage, &host_kvm->arch.pkvm.pinned_pages);
-		ppage->slot->arch.pkvm_pf_count--;
 		pages += 1 << ppage->order;
 		kfree(ppage);
 		ppage = next;
@@ -890,15 +889,16 @@ void pkvm_host_reclaim_page(struct kvm *host_kvm, phys_addr_t ipa)
 	struct kvm_pinned_page *ppage;
 	u8 order;
 
+	if (!kvm_vm_is_protected(host_kvm))
+		return;
+
 	write_lock(&host_kvm->mmu_lock);
 	ppage = kvm_pinned_pages_iter_first(&host_kvm->arch.pkvm.pinned_pages,
 					   ipa, ipa + PAGE_SIZE - 1);
 	if (ppage) {
 		order = ppage->order;
-		if (!order) {
+		if (!order)
 			kvm_pinned_pages_remove(ppage, &host_kvm->arch.pkvm.pinned_pages);
-			ppage->slot->arch.pkvm_pf_count--;
-		}
 	}
 	write_unlock(&host_kvm->mmu_lock);
 
@@ -917,17 +917,19 @@ int pkvm_enable_smc_forwarding(struct file *kvm_file)
 	if (!file_is_kvm(kvm_file))
 		return -EINVAL;
 
-	if (!kvm_get_kvm_safe(kvm_file->private_data))
-		return -EINVAL;
-
 	host_kvm = kvm_file->private_data;
 	if (!host_kvm)
 		return -EINVAL;
 
+	if (!kvm_get_kvm_safe(host_kvm))
+		return -EINVAL;
+
 	host_kvm->arch.pkvm.smc_forwarded = true;
+	kvm_put_kvm(host_kvm);
 
 	return 0;
 }
+EXPORT_SYMBOL(pkvm_enable_smc_forwarding);
 
 static int __init pkvm_firmware_rmem_err(struct reserved_mem *rmem,
 					 const char *reason)

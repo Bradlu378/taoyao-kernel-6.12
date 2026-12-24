@@ -505,6 +505,7 @@ static void free_ruleset_work(struct work_struct *const work)
 	free_ruleset(ruleset);
 }
 
+/* Only called by hook_cred_free(). */
 void landlock_put_ruleset_deferred(struct landlock_ruleset *const ruleset)
 {
 	if (ruleset && refcount_dec_and_test(&ruleset->usage)) {
@@ -518,6 +519,9 @@ void landlock_put_ruleset_deferred(struct landlock_ruleset *const ruleset)
  *
  * @parent: Parent domain.
  * @ruleset: New ruleset to be merged.
+ *
+ * The current task is requesting to be restricted.  The subjective credentials
+ * must not be in an overridden state. cf. landlock_init_hierarchy_log().
  *
  * Returns the intersection of @parent and @ruleset, or returns @parent if
  * @ruleset is empty, or returns a duplicate of @ruleset if @parent is empty.
@@ -561,6 +565,10 @@ landlock_merge_ruleset(struct landlock_ruleset *const parent,
 
 	/* ...and including @ruleset. */
 	err = merge_ruleset(new_dom, ruleset);
+	if (err)
+		return ERR_PTR(err);
+
+	err = landlock_init_hierarchy_log(new_dom->hierarchy);
 	if (err)
 		return ERR_PTR(err);
 

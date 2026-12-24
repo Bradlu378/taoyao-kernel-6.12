@@ -16,6 +16,7 @@
 #include <sound/hda_chmap.h>
 #include <sound/hda_codec.h>
 #include "hda_local.h"
+#include <trace/hooks/sound.h>
 
 enum eld_versions {
 	ELD_VER_CEA_861D	= 2,
@@ -525,9 +526,11 @@ void snd_hdmi_write_eld_info(struct hdmi_eld *eld,
 			e->aud_synch_delay = val;
 		else if (!strcmp(name, "speakers"))
 			e->spk_alloc = val;
-		else if (!strcmp(name, "sad_count"))
+		else if (!strcmp(name, "sad_count")) {
+			if (val > ELD_MAX_SAD)
+				continue;
 			e->sad_count = val;
-		else if (!strncmp(name, "sad", 3)) {
+		} else if (!strncmp(name, "sad", 3)) {
 			sname = name + 4;
 			n = name[3] - '0';
 			if (name[4] >= '0' && name[4] <= '9') {
@@ -556,8 +559,9 @@ void snd_hdmi_write_eld_info(struct hdmi_eld *eld,
 #endif /* CONFIG_SND_PROC_FS */
 
 /* update PCM info based on ELD */
-void snd_hdmi_eld_update_pcm_info(struct parsed_hdmi_eld *e,
-			      struct hda_pcm_stream *hinfo)
+void snd_hdmi_eld_update_pcm_info(struct hda_codec *codec,
+				  struct parsed_hdmi_eld *e,
+				  struct hda_pcm_stream *hinfo)
 {
 	u32 rates;
 	u64 formats;
@@ -576,6 +580,8 @@ void snd_hdmi_eld_update_pcm_info(struct parsed_hdmi_eld *e,
 	for (i = 0; i < e->sad_count; i++) {
 		struct cea_sad *a = &e->sad[i];
 		rates |= a->rates;
+		trace_android_vh_iec61937_rates(codec->core.bus->dev, a->format,
+						a->rates, &rates);
 		if (a->channels > channels_max)
 			channels_max = a->channels;
 		if (a->format == AUDIO_CODING_TYPE_LPCM) {

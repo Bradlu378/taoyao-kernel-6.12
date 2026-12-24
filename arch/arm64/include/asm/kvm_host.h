@@ -258,7 +258,6 @@ struct kvm_s2_mmu {
 };
 
 struct kvm_arch_memory_slot {
-	u64 pkvm_pf_count;
 };
 
 /**
@@ -281,7 +280,6 @@ struct kvm_pinned_page {
 	};
 	struct page		*_page;
 	struct file		*file;
-	struct kvm_memory_slot	*slot;
 	u64			pfn;
 	u64			ipa;
 	u64			__subtree_last;
@@ -355,7 +353,7 @@ struct kvm_arch {
 	 * Stage 2 paging state for VMs with nested S2 using a virtual
 	 * VMID.
 	 */
-	struct kvm_s2_mmu *nested_mmus;
+	struct kvm_s2_mmu **nested_mmus;
 	size_t nested_mmus_size;
 	int nested_mmus_next;
 
@@ -869,11 +867,10 @@ struct kvm_vcpu_arch {
 	/*
 	 * Don't run the guest (internal implementation need).
 	 *
-	 * Contrary to the flags above, this is set/cleared outside of
-	 * a vcpu context, and thus cannot be mixed with the flags
-	 * themselves (or the flag accesses need to be made atomic).
+	 * Contrary to the flags above, this is updated outside of
+	 * a vcpu context, and thus cannot be mixed with the flags.
 	 */
-	bool pause;
+	atomic_t pause;
 
 	/*
 	 * We maintain more than a single set of debug registers to support

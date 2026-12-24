@@ -315,7 +315,7 @@ static void f2fs_read_end_io(struct bio *bio)
 {
 	struct f2fs_sb_info *sbi = F2FS_P_SB(bio_first_page_all(bio));
 	struct bio_post_read_ctx *ctx;
-	bool intask = in_task() && !irqs_disabled();
+	bool intask = !bio_in_atomic();
 
 	iostat_update_and_unbind_ctx(bio);
 	ctx = bio->bi_private;
@@ -336,7 +336,7 @@ static void f2fs_read_end_io(struct bio *bio)
 		 * If we have only decompression step between decompression and
 		 * decrypt, we don't need post processing for this.
 		 */
-		if (enabled_steps == STEP_DECOMPRESS && intask &&
+		if (enabled_steps == STEP_DECOMPRESS &&
 				!f2fs_low_mem_mode(sbi)) {
 			f2fs_handle_step_decompress(ctx, intask);
 		} else if (enabled_steps) {
@@ -523,6 +523,10 @@ static struct bio *__bio_alloc(struct f2fs_io_info *fio, int npages)
 	struct bio *bio;
 
 	bdev = f2fs_target_device(sbi, fio->new_blkaddr, &sector);
+	/* avoid reversed IO if bio is split due to exceeding max_segments */
+	if (npages > 1 && !is_read_io(fio->op) &&
+	    f2fs_is_sequential_zone_area(sbi, fio->new_blkaddr))
+		npages = min_t(int, npages, bdev_max_segments(bdev));
 	bio = bio_alloc_bioset(bdev, npages,
 				fio->op | fio->op_flags | f2fs_io_flags(fio),
 				GFP_NOIO, &f2fs_bioset);
@@ -805,7 +809,19 @@ static bool page_is_mergeable(struct f2fs_sb_info *sbi, struct bio *bio,
 		return false;
 	if (last_blkaddr + 1 != cur_blkaddr)
 		return false;
-	return bio->bi_bdev == f2fs_target_device(sbi, cur_blkaddr, NULL);
+	if (bio->bi_bdev != f2fs_target_device(sbi, cur_blkaddr, NULL))
+		return false;
+	/* avoid reversed IO if bio is split due to exceeding max_segments/sectors */
+	if (f2fs_is_sequential_zone_area(sbi, cur_blkaddr)) {
+		struct request_queue *q = bdev_get_queue(bio->bi_bdev);
+
+		if (bio->bi_vcnt >= queue_max_segments(q))
+			return false;
+		if (bio_sectors(bio) + (F2FS_BLKSIZE >> SECTOR_SHIFT) >
+				queue_max_sectors(q))
+			return false;
+	}
+	return true;
 }
 
 static bool io_type_is_mergeable(struct f2fs_bio_info *io,
@@ -2273,7 +2289,6 @@ static int f2fs_read_single_page(struct inode *inode, struct folio *folio,
 got_it:
 	if ((map->m_flags & F2FS_MAP_MAPPED)) {
 		block_nr = map->m_pblk + block_in_file - map->m_lblk;
-		folio_set_mappedtodisk(folio);
 
 		if (!folio_test_uptodate(folio) && (!folio_test_swapcache(folio) &&
 					!cleancache_get_page(&folio->page))) {
@@ -2966,10 +2981,12 @@ bool f2fs_should_update_outplace(struct inode *inode, struct f2fs_io_info *fio)
 		return true;
 	if (f2fs_used_in_atomic_write(inode))
 		return true;
-	/* rewrite low ratio compress data w/ OPU mode to avoid fragmentation */
-	if (f2fs_compressed_file(inode) &&
-		F2FS_OPTION(sbi).compress_mode == COMPR_MODE_USER &&
-		is_inode_flag_set(inode, FI_ENABLE_COMPRESS))
+	/*
+	 * rewrite low ratio compress data w/ OPU mode to avoid fragmentation.
+	 * If IO comes from compressed write path and fallback to raw write,
+	 * force out‑place to prevent metadata‑data inconsistency.
+	 */
+	if (fio && f2fs_compressed_file(inode))
 		return true;
 
 	/* swap file is migrating in aligned write mode */
@@ -4565,9 +4582,8 @@ void f2fs_destroy_post_read_processing(void)
 
 int f2fs_init_wq(struct f2fs_sb_info *sbi)
 {
-	sbi->wq = alloc_workqueue("f2fs_wq",
-				  WQ_UNBOUND | WQ_HIGHPRI | WQ_CPU_INTENSIVE,
-				  num_possible_cpus());
+	sbi->wq = alloc_workqueue("f2fs_wq", WQ_UNBOUND | WQ_HIGHPRI,
+				  num_online_cpus());
 	return sbi->wq ? 0 : -ENOMEM;
 }
 
@@ -4616,29 +4632,17 @@ static int f2fs_iomap_begin(struct inode *inode, loff_t offset, loff_t length,
 	map.m_seg_type = f2fs_rw_hint_to_seg_type(F2FS_I_SB(inode),
 						inode->i_write_hint);
 
-	if ((flags & IOMAP_WRITE) && f2fs_lfs_mode(F2FS_I_SB(inode)) &&
-	    !f2fs_is_pinned_file(inode)) {
-		if (flags & IOMAP_OVERWRITE_ONLY)
-			return -EAGAIN;
+	/*
+	 * If the blocks being overwritten are already allocated,
+	 * f2fs_map_lock and f2fs_balance_fs are not necessary.
+	 */
+	if ((flags & IOMAP_WRITE) &&
+		!__f2fs_overwrite_io(inode, offset, length, true))
 		map.m_may_create = true;
-	}
 
 	err = f2fs_map_blocks(inode, &map, F2FS_GET_BLOCK_DIO);
 	if (err)
 		return err;
-
-	if ((flags & IOMAP_WRITE) && !map.m_may_create &&
-	    (!(map.m_flags & F2FS_MAP_MAPPED) || map.m_pblk == NEW_ADDR)) {
-		if (flags & IOMAP_OVERWRITE_ONLY)
-			return -EAGAIN;
-		map.m_lblk = F2FS_BYTES_TO_BLK(offset);
-		map.m_len = F2FS_BYTES_TO_BLK(offset + length - 1) -
-			    map.m_lblk + 1;
-		map.m_may_create = true;
-		err = f2fs_map_blocks(inode, &map, F2FS_GET_BLOCK_DIO);
-		if (err)
-			return err;
-	}
 
 	iomap->offset = F2FS_BLK_TO_BYTES(map.m_lblk);
 

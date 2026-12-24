@@ -15,6 +15,7 @@
 #include <hyp/adjust_pc.h>
 
 #include <nvhe/alloc.h>
+#include <nvhe/arm-smccc.h>
 #include <nvhe/ffa.h>
 #include <nvhe/mem_protect.h>
 #include <nvhe/memory.h>
@@ -374,20 +375,24 @@ struct pkvm_hyp_vm *get_np_pkvm_hyp_vm(pkvm_handle_t handle)
 int __pkvm_reclaim_dying_guest_page(pkvm_handle_t handle, u64 pfn, u64 gfn, u8 order)
 {
 	struct pkvm_hyp_vm *hyp_vm;
-	int ret = -EINVAL;
+	int ret;
 
 	hyp_read_lock(&vm_table_lock);
 	hyp_vm = get_vm_by_handle(handle);
-	if (!hyp_vm || (hyp_vm->is_dying != PROTECTED_VM_DEAD))
-		goto unlock;
+	if (hyp_vm && hyp_vm->is_dying == PROTECTED_VM_DEAD)
+		hyp_refcount_inc(hyp_vm->refcount);
+	else
+		hyp_vm = NULL;
+	hyp_read_unlock(&vm_table_lock);
+
+	if (!hyp_vm)
+		return -EINVAL;
 
 	ret = __pkvm_host_reclaim_page(hyp_vm, pfn, gfn << PAGE_SHIFT, order);
-	if (ret)
-		goto unlock;
+	if (!ret)
+		drain_hyp_pool(&hyp_vm->pool, &hyp_vm->host_kvm->arch.pkvm.stage2_teardown_mc);
 
-	drain_hyp_pool(&hyp_vm->pool, &hyp_vm->host_kvm->arch.pkvm.stage2_teardown_mc);
-unlock:
-	hyp_read_unlock(&vm_table_lock);
+	put_pkvm_hyp_vm(hyp_vm);
 
 	return ret;
 }
@@ -489,6 +494,43 @@ void pkvm_put_hyp_vcpu(struct pkvm_hyp_vcpu *hyp_vcpu)
 struct pkvm_hyp_vcpu *pkvm_get_loaded_hyp_vcpu(void)
 {
 	return __this_cpu_read(loaded_hyp_vcpu);
+}
+
+static struct pkvm_hyp_vm *pkvm_get_loaded_hyp_vm(struct kvm_vcpu *vcpu)
+{
+	struct pkvm_hyp_vcpu *hyp_vcpu = pkvm_get_loaded_hyp_vcpu();
+
+	if (hyp_vcpu &&
+	    (vcpu == &hyp_vcpu->vcpu || vcpu == hyp_vcpu->host_vcpu))
+		return pkvm_hyp_vcpu_to_hyp_vm(hyp_vcpu);
+
+	return NULL;
+}
+
+/*
+ * A loaded vCPU's VM is the hyp VM. An unloaded host vCPU's is mapped at
+ * EL2 only while pinned, so it's read once and pinned; the pin fails for
+ * memory the host isn't sharing.
+ */
+struct kvm *pkvm_vcpu_get_kvm(struct kvm_vcpu *vcpu)
+{
+	struct pkvm_hyp_vm *hyp_vm = pkvm_get_loaded_hyp_vm(vcpu);
+	struct kvm *kvm;
+
+	if (hyp_vm)
+		return &hyp_vm->kvm;
+
+	kvm = kern_hyp_va(READ_ONCE(vcpu->kvm));
+	if (hyp_pin_shared_mem(kvm, kvm + 1))
+		return NULL;
+
+	return kvm;
+}
+
+void pkvm_vcpu_put_kvm(struct kvm_vcpu *vcpu, struct kvm *kvm)
+{
+	if (kvm && !pkvm_get_loaded_hyp_vm(vcpu))
+		hyp_unpin_shared_mem(kvm, kvm + 1);
 }
 
 static void pkvm_init_features_from_host(struct pkvm_hyp_vm *hyp_vm, const struct kvm *host_kvm)
@@ -1063,11 +1105,11 @@ int __pkvm_start_teardown_vm(pkvm_handle_t handle)
 	if (!hyp_vm) {
 		ret = -ENOENT;
 		goto unlock;
-	} else if (WARN_ON(hyp_refcount_get(hyp_vm->refcount))) {
-		ret = -EBUSY;
-		goto unlock;
 	} else if (hyp_vm->is_dying) {
 		ret = -EINVAL;
+		goto unlock;
+	} else if (WARN_ON(hyp_refcount_get_acquire(hyp_vm->refcount))) {
+		ret = -EBUSY;
 		goto unlock;
 	}
 
@@ -1107,7 +1149,8 @@ int __pkvm_finalize_teardown_vm(pkvm_handle_t handle)
 	if (!hyp_vm) {
 		err = -ENOENT;
 		goto err_unlock;
-	} else if (hyp_vm->is_dying != PROTECTED_VM_DEAD) {
+	} else if (hyp_vm->is_dying != PROTECTED_VM_DEAD ||
+		   hyp_refcount_get_acquire(hyp_vm->refcount)) {
 		err = -EBUSY;
 		goto err_unlock;
 	}
@@ -1603,7 +1646,7 @@ static bool pkvm_handle_psci(struct pkvm_hyp_vcpu *hyp_vcpu)
 	return pvm_psci_not_supported(hyp_vcpu);
 }
 
-static int pkvm_request_vcpu_memcache(struct pkvm_hyp_vcpu *hyp_vcpu, u64 *exit_code)
+static int pkvm_request_vcpu_memcache(struct pkvm_hyp_vcpu *hyp_vcpu, u64 *exit_code, bool rewind)
 {
 	struct kvm_hyp_req *req = pkvm_hyp_req_reserve(hyp_vcpu, KVM_HYP_REQ_TYPE_MEM);
 
@@ -1613,7 +1656,8 @@ static int pkvm_request_vcpu_memcache(struct pkvm_hyp_vcpu *hyp_vcpu, u64 *exit_
 	req->mem.dest = REQ_MEM_DEST_VCPU_MEMCACHE;
 	req->mem.nr_pages = kvm_mmu_cache_min_pages(&hyp_vcpu->vcpu.kvm->arch.mmu);
 
-	write_sysreg_el2(read_sysreg_el2(SYS_ELR) - 4, SYS_ELR);
+	if (rewind)
+		write_sysreg_el2(read_sysreg_el2(SYS_ELR) - 4, SYS_ELR);
 	*exit_code = ARM_EXCEPTION_HYP_REQ;
 
 	return 0;
@@ -1769,7 +1813,7 @@ static bool pkvm_install_ioguard_page(struct pkvm_hyp_vcpu *hyp_vcpu,
 		goto out_guest_err;
 
 	ret = __pkvm_install_ioguard_page(hyp_vcpu, ipa, nr_pages, &nr_guarded);
-	if (ret == -ENOMEM && !pkvm_request_vcpu_memcache(hyp_vcpu, exit_code))
+	if (ret == -ENOMEM && !pkvm_request_vcpu_memcache(hyp_vcpu, exit_code, true))
 		return false;
 
 out_guest_err:
@@ -1979,7 +2023,7 @@ static bool is_standard_secure_service_call(u32 func_id)
 
 bool kvm_handle_pvm_smc64(struct kvm_vcpu *vcpu, u64 *exit_code)
 {
-	bool handled = false;
+	enum pkvm_smc_handler_ret handler_ret;
 	struct kvm_cpu_context *ctxt = &vcpu->arch.ctxt;
 	struct pkvm_hyp_vm *vm;
 	struct pkvm_hyp_vcpu *hyp_vcpu;
@@ -1997,15 +2041,26 @@ bool kvm_handle_pvm_smc64(struct kvm_vcpu *vcpu, u64 *exit_code)
 		return false;
 
 	memcpy(&regs, &ctxt->regs, sizeof(regs));
-	handled = module_handle_guest_smc(&regs, &res, vm->kvm.arch.pkvm.handle);
-	if (handled)
+	handler_ret = module_handle_guest_smc(&regs, &res, vm->kvm.arch.pkvm.handle);
+	switch (handler_ret) {
+	case GUEST_SMC_HANDLED:
 		memcpy(&ctxt->regs.regs[0], &res, sizeof(res));
-	else
-		ctxt->regs.regs[0] = -1;
+		break;
+	case GUEST_SMC_NOT_HANDLED:
+		ctxt->regs.regs[0] = SMCCC_RET_NOT_SUPPORTED;
+		break;
+	case GUEST_SMC_NEED_TOPUP:
+		if (!pkvm_request_vcpu_memcache(hyp_vcpu, exit_code, false))
+			return false;
+		smccc_set_retval(vcpu, SMCCC_RET_INVALID_PARAMETER, 0, 0, 0);
+		break;
+	default:
+		WARN_ON(1);
+	}
 
 	__kvm_skip_instr(vcpu);
 
-	return handled;
+	return true;
 }
 
 /*
