@@ -424,7 +424,7 @@ static int gsx_gesture_ist(struct goodix_ts_core *cd,
 		if (cd->fod_finger)
 			break;
 		if (fod_id >= GOODIX_MAX_TOUCH)
-			fod_id = 0;
+			break;
 		if (cd->fod_status <= 0 || cd->fod_status == 100 ||
 		    !gs_event.fp_flag || cd->nonui_status == 2 ||
 		    !(cd->gesture_type & GESTURE_FOD_PRESS)) {
@@ -454,7 +454,7 @@ static int gsx_gesture_ist(struct goodix_ts_core *cd,
 		xiaomi_touch_fod_press(1);
 		break;
 	case GOODIX_GESTURE_FOD_UP:
-		if (!cd->fod_finger)
+		if (!cd->fod_finger || gsx->fod_slot >= GOODIX_MAX_TOUCH)
 			break;
 		ts_info("fod up, id:%u", gsx->fod_slot);
 		cd->fod_finger = false;
@@ -468,7 +468,7 @@ static int gsx_gesture_ist(struct goodix_ts_core *cd,
 		input_report_key(input_dev, BTN_TOOL_FINGER, 0);
 		input_sync(input_dev);
 		mutex_unlock(&input_dev->mutex);
-		gsx->fod_slot = 0;
+		gsx->fod_slot = GOODIX_MAX_TOUCH;
 		xiaomi_touch_fod_press(0);
 		break;
 	case GOODIX_GESTURE_DOUBLE_TAP:
@@ -530,14 +530,15 @@ static int gsx_gesture_before_suspend(struct goodix_ts_core *cd,
 	if (cd->gesture_type == 0)
 		return EVT_CONTINUE;
 
-	if (gsx)
-		gsx->fod_slot = 0;
-
 	ret = hw_ops->gesture(cd, cd->gesture_enabled);
-	if (ret)
+	if (ret) {
 		ts_err("failed enter gesture mode");
-	else
-		ts_info("enter gesture mode, type[0x%02X]", cd->gesture_type);
+		return EVT_CONTINUE;
+	}
+
+	if (gsx)
+		gsx->fod_slot = GOODIX_MAX_TOUCH;
+	ts_info("enter gesture mode, type[0x%02X]", cd->gesture_type);
 
 	cd->work_status = TP_GESTURE;
 	hw_ops->irq_enable(cd, true);
