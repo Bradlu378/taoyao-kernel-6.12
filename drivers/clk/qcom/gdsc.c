@@ -630,7 +630,6 @@ int gdsc_register(struct gdsc_desc *desc,
 
 void gdsc_unregister(struct gdsc_desc *desc)
 {
-	int i;
 	struct device *dev = desc->dev;
 	struct gdsc **scs = desc->scs;
 	size_t num = desc->num;
